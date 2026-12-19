@@ -21,6 +21,7 @@ import { IntroVideoOverlay } from './ui/introVideo';
 import { NetworkClient } from './net/client';
 
 const viewport = document.getElementById('viewport')!;
+viewport.style.visibility = 'hidden';
 const hudRoot = document.getElementById('hud-root')!;
 
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -153,11 +154,16 @@ const net = new NetworkClient({
     const me = getLocalChicken();
     camCtrl.actionYaw = me.yaw;
     camCtrl.mode = 'ACTION';
-    lobby.setMode('GAME');
     audio.setExternalDuck(true);
-    introVideo.play(() => {
-      audio.setExternalDuck(false);
-    });
+    introVideo.play(
+      () => {
+        lobby.setMode('GAME');
+      },
+      () => {
+        lobby.setMode('GAME');
+        audio.setExternalDuck(false);
+      },
+    );
   },
   onSnapshot: (snap) => {
     net.applySnapshot(state, snap);
@@ -391,24 +397,13 @@ function frame(now: number): void {
     fpsLastTime = now;
   }
 
-  // Start Menu & Lobby: live rotating 3D Swiss Alps panorama!
+  // Start Menu & Lobby: keep the 3D world completely hidden until match starts
   if (lobby.mode !== 'GAME') {
-    state.elapsed += dt;
-    const me = getLocalChicken();
-    camCtrl.update(state, me, dt, true);
-    world.update(state, dt, 0, -4, true);
-    for (const c of state.chickens) {
-      const vis = chickenVisuals.get(c.id);
-      if (vis) {
-        vis.root.visible = true;
-        c.animTime += dt;
-        updateChickenVisual(vis, c, state.elapsed, false);
-      }
-    }
+    if (viewport.style.visibility !== 'hidden') viewport.style.visibility = 'hidden';
     hud.update(state, camCtrl.actionYaw, { visible: false, x: 0, y: 0 }, false);
-    renderer.render(scene, camCtrl.camera);
     return;
   }
+  if (viewport.style.visibility !== 'visible') viewport.style.visibility = 'visible';
 
   const modalOpen = hud.anyModalOpen() || isTyping() || introVideo.active;
   const moveForward =

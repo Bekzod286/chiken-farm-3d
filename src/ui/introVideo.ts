@@ -94,22 +94,25 @@ export class IntroVideoOverlay {
     }
   }
 
-  public play(onComplete: () => void): void {
+  public play(onBlack: () => void, onComplete: () => void): void {
     this.clearTimers();
     this.onComplete = onComplete;
     this.active = true;
     this.autoplayBlocked = false;
     this.unmutePrompt.classList.add('hidden');
 
-    // Stage 1: quickly & smoothly fade into solid pure black
+    // Stage 1: quickly & smoothly fade the current screen (Lobby) into solid pure black
     this.backdrop.classList.remove('hidden', 'visible', 'revealed', 'fading');
     void this.backdrop.offsetWidth; // trigger reflow for smooth transition
     this.backdrop.classList.add('visible');
 
-    // Stage 2: once screen is pure black (~280ms), start video with sound and smoothly fade brightness in
+    // Stage 2: once screen is 100% solid pure black (~360ms), swap to Game behind the curtain,
+    // start video with sound locked ON, and smoothly fade video brightness in
     this.revealTimer = setTimeout(() => {
       this.revealTimer = null;
       if (!this.active) return;
+
+      onBlack();
 
       try {
         this.video.currentTime = 0;
@@ -137,7 +140,7 @@ export class IntroVideoOverlay {
       }
 
       this.backdrop.classList.add('revealed');
-    }, 280);
+    }, 360);
   }
 
   public stop(): void {

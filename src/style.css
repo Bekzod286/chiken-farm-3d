@@ -815,7 +815,7 @@ body {
 .lobby-backdrop {
   position: fixed;
   inset: 0;
-  background: radial-gradient(circle at center, rgba(10, 18, 28, 0.18), rgba(8, 14, 24, 0.56));
+  background: radial-gradient(circle at 50% 25%, #162234 0%, #0b121c 58%, #04070c 100%);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1021,7 +1021,7 @@ body {
   justify-content: center;
   pointer-events: auto;
   opacity: 0;
-  transition: opacity 0.32s ease-out;
+  transition: opacity 0.34s ease-out;
   user-select: none;
 }
 
@@ -1042,7 +1042,7 @@ body {
   justify-content: center;
   opacity: 0;
   filter: brightness(0);
-  transition: opacity 0.45s ease-out, filter 0.55s ease-out;
+  transition: opacity 0.45s ease-out, filter 0.52s ease-out;
 }
 
 .intro-video-backdrop.revealed .intro-video-stage {
