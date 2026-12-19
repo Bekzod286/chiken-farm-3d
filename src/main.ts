@@ -25,7 +25,7 @@ viewport.style.visibility = 'hidden';
 const hudRoot = document.getElementById('hud-root')!;
 
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -83,8 +83,9 @@ let dragMoved = false;
 let lastMouseX = 0;
 let lastMouseY = 0;
 
-// MP accumulated edges sent at 20 Hz
+// MP accumulated edges sent immediately on action/direction change or steady 20 Hz
 let mpSendTimer = 0;
+let lastMpMoveSig = '';
 let mpEdges = {
   jumpPressed: false,
   interactPressed: false,
@@ -445,7 +446,10 @@ function frame(now: number): void {
   orderQueued = null;
 
   if (state.isMultiplayer) {
-    // Accumulate edge triggers & send input at 20 Hz to authoritative server
+    // Instant local client prediction for 0ms movement feel
+    net.predictLocalPlayer(state, input, dt);
+
+    // Accumulate edge triggers & dispatch immediately on edge/direction change or steady 20 Hz
     mpEdges.jumpPressed ||= input.jumpPressed;
     mpEdges.interactPressed ||= input.interactPressed;
     mpEdges.attackPressed ||= input.attackPressed;
@@ -455,9 +459,21 @@ function frame(now: number): void {
     mpEdges.cycleTimeOfDayPressed ||= !!input.cycleTimeOfDayPressed;
     if (input.orderPressed) mpEdges.orderPressed = input.orderPressed;
 
+    const hasEdge =
+      mpEdges.jumpPressed ||
+      mpEdges.interactPressed ||
+      mpEdges.attackPressed ||
+      mpEdges.buildCampPressed ||
+      mpEdges.submitPressed ||
+      mpEdges.bribePressed ||
+      mpEdges.cycleTimeOfDayPressed ||
+      mpEdges.orderPressed !== null;
+    const moveSig = `${input.moveForward},${input.moveRight},${input.dashHeld ? 1 : 0},${input.cameraMode}`;
+
     mpSendTimer += dt;
-    if (mpSendTimer >= 0.05) {
+    if (hasEdge || moveSig !== lastMpMoveSig || mpSendTimer >= 0.05) {
       mpSendTimer = 0;
+      lastMpMoveSig = moveSig;
       net.sendInput({ ...input, ...mpEdges });
       mpEdges = {
         jumpPressed: false,

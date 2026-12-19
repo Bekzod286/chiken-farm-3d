@@ -185,7 +185,7 @@ export class AlpineWorld {
 
     this.sunLight = new THREE.DirectionalLight(0xfff3d6, 2.45);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.mapSize.set(1536, 1536);
     this.sunLight.shadow.camera.near = 10;
     this.sunLight.shadow.camera.far = 230;
     const d = 62;

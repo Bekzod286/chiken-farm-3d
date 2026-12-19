@@ -140,6 +140,8 @@ function destroyRoom(room: Room): void {
   rooms.delete(room.code);
 }
 
+const r2 = (n: number): number => Math.round(n * 100) / 100;
+
 function buildSnapshotFor(state: WorldState, viewerClan: ClanId): NetWorldSnapshot {
   const viewerMeta = state.clanMeta[viewerClan];
   const clansView = { ...state.clans };
@@ -156,13 +158,30 @@ function buildSnapshotFor(state: WorldState, viewerClan: ClanId): NetWorldSnapsh
     (cid) => cid !== viewerClan && state.clans[cid].capturedBy === viewerClan,
   ).length;
 
+  const compactChickens = state.chickens.map((c) => ({
+    ...c,
+    x: r2(c.x),
+    y: r2(c.y),
+    z: r2(c.z),
+    vx: r2(c.vx),
+    vy: r2(c.vy),
+    vz: r2(c.vz),
+    yaw: r2(c.yaw),
+    animTime: r2(c.animTime),
+    hp: Math.round(c.hp),
+    stamina: Math.round(c.stamina),
+    hunger: Math.round(c.hunger),
+    loyalty: Math.round(c.loyalty),
+    trust: Math.round(c.trust),
+  }));
+
   return {
-    elapsed: state.elapsed,
-    timeOfDay: state.timeOfDay,
+    elapsed: r2(state.elapsed),
+    timeOfDay: Math.round(state.timeOfDay * 10000) / 10000,
     localClanId: viewerClan,
     localPlayerId: viewerMeta.leaderId,
     humanClans: [...state.humanClans],
-    chickens: state.chickens,
+    chickens: compactChickens,
     harvestedIds: state.resources.filter((r) => r.harvested).map((r) => r.id),
     camps: state.camps,
     clans: clansView,
@@ -231,7 +250,7 @@ function startRoomSimulation(room: Room): void {
         snapshot: buildSnapshotFor(room.state, c.clanId),
       });
     }
-  }, 50);
+  }, 66);
 }
 
 // ---------- Single-Port HTTP Server (Health Check + Static dist/ SPA) ----------
@@ -358,7 +377,7 @@ const httpServer = http.createServer((req, res) => {
 });
 
 // ---------- WebSocket Server mounted on /ws on the EXACT same HTTP port ----------
-const wss = new WebSocketServer({ server: httpServer, path: '/ws' });
+const wss = new WebSocketServer({ server: httpServer, path: '/ws', perMessageDeflate: false });
 
 // Heartbeat sweep to terminate dead/ghost connections and free rooms automatically
 const heartbeatTimer = setInterval(() => {

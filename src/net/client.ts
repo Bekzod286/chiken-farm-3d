@@ -2,6 +2,7 @@
 // Connects via relative /ws so Vite proxy works locally, on LAN, and over cloudflared/ngrok!
 
 import type { ClanId, InputSnapshot, SimAction, WorldState } from '../core/state';
+import { getWalkableHeight, resolveMovementWithSlide } from '../world/terrain';
 import type {
   ChatMessage,
   ClientMessage,
@@ -38,6 +39,7 @@ export class NetworkClient {
 
   // Authoritative targets for 60 FPS smooth spatial interpolation
   private readonly targets = new Map<string, { x: number; y: number; z: number; yaw: number }>();
+  private localServerTarget: { x: number; y: number; z: number } | null = null;
 
   constructor(callbacks: NetCallbacks) {
     this.cb = callbacks;
@@ -155,6 +157,7 @@ export class NetworkClient {
     this.ws = null;
     this.connected = false;
     this.targets.clear();
+    this.localServerTarget = null;
   }
 
   /** Reconcile authoritative 20 Hz server snapshot into local WorldState while queueing smooth targets. */
@@ -192,13 +195,34 @@ export class NetworkClient {
       r.harvested = hSet.has(r.id);
     }
 
-    // Reconcile chickens cleanly while preserving current visual coords for 60 FPS lerp
+    // Reconcile chickens cleanly while preserving predicted local motion & smooth remote targets
     const existingById = new Map(state.chickens.map((c) => [c.id, c]));
     const aliveIds = new Set<string>();
     const nextList = snap.chickens.map((sc) => {
       aliveIds.add(sc.id);
-      this.targets.set(sc.id, { x: sc.x, y: sc.y, z: sc.z, yaw: sc.yaw });
       const prev = existingById.get(sc.id);
+      if (sc.id === snap.localPlayerId) {
+        this.localServerTarget = { x: sc.x, y: sc.y, z: sc.z };
+        if (prev && Math.hypot(prev.x - sc.x, prev.z - sc.z) < 6) {
+          return {
+            ...sc,
+            x: prev.x,
+            y: prev.y,
+            z: prev.z,
+            vx: prev.vx,
+            vy: prev.vy,
+            vz: prev.vz,
+            yaw: prev.yaw,
+            grounded: prev.grounded,
+            stamina: prev.stamina,
+            dashTimer: prev.dashTimer,
+            animState: prev.animState,
+            animTime: prev.animTime,
+          };
+        }
+        return { ...sc };
+      }
+      this.targets.set(sc.id, { x: sc.x, y: sc.y, z: sc.z, yaw: sc.yaw });
       if (prev && Math.hypot(prev.x - sc.x, prev.z - sc.z) < 10) {
         return { ...sc, x: prev.x, y: prev.y, z: prev.z, yaw: prev.yaw };
       }
@@ -211,14 +235,99 @@ export class NetworkClient {
     state.chickens = nextList;
   }
 
-  /** Smooth 60 FPS interpolation of all entities between 20 Hz server snapshots. */
+  /** Instant 60 FPS client-side prediction for local leader chicken (matches stepMultiplayerTick). */
+  public predictLocalPlayer(state: WorldState, input: InputSnapshot, dt: number): void {
+    const p = state.chickens.find((c) => c.id === state.localPlayerId);
+    if (!p) return;
+
+    p.attackCooldown = Math.max(0, p.attackCooldown - dt);
+    p.hitFlashTimer = Math.max(0, p.hitFlashTimer - dt);
+    p.dashTimer = Math.max(0, p.dashTimer - dt);
+    p.actionTimer = Math.max(0, p.actionTimer - dt);
+    p.submitTimer = Math.max(0, p.submitTimer - dt);
+
+    const canMove = input.cameraMode === 'ACTION' && p.submitTimer <= 1.1;
+    const fx = -Math.sin(input.cameraYaw);
+    const fz = -Math.cos(input.cameraYaw);
+    const rx = Math.cos(input.cameraYaw);
+    const rz = -Math.sin(input.cameraYaw);
+    let wx = canMove ? fx * input.moveForward + rx * input.moveRight : 0;
+    let wz = canMove ? fz * input.moveForward + rz * input.moveRight : 0;
+    const wLen = Math.hypot(wx, wz);
+    const moving = wLen > 0.05;
+    if (moving) {
+      wx /= wLen;
+      wz /= wLen;
+    }
+
+    const sprinting = moving && input.dashHeld && p.stamina > 3;
+    const speed = sprinting ? 15.8 : 9.2;
+    p.stamina = sprinting ? Math.max(0, p.stamina - dt * 22) : Math.min(p.maxStamina, p.stamina + dt * 18);
+    if (sprinting) p.dashTimer = 0.16;
+
+    p.vx += (wx * speed - p.vx) * Math.min(1, 14 * dt);
+    p.vz += (wz * speed - p.vz) * Math.min(1, 14 * dt);
+
+    if (canMove && input.jumpPressed && p.grounded) {
+      p.vy = 7.4;
+      p.grounded = false;
+    }
+
+    const res = resolveMovementWithSlide(p.x + p.vx * dt, p.z + p.vz * dt, p.vx, p.vz, 0.78);
+    p.x = res.x;
+    p.z = res.z;
+    p.vx = res.vx;
+    p.vz = res.vz;
+
+    const gy = getWalkableHeight(p.x, p.z);
+    p.vy -= 21 * dt;
+    p.y += p.vy * dt;
+    if (p.y <= gy) {
+      p.y = gy;
+      p.vy = 0;
+      p.grounded = true;
+    }
+
+    const hSp = Math.hypot(p.vx, p.vz);
+    if (moving && hSp > 0.3) p.yaw = lerpAngle(p.yaw, Math.atan2(-wx, -wz), Math.min(1, dt * 12));
+
+    if (p.submitTimer > 0) p.animState = 'SUBMIT';
+    else if (p.actionTimer > 0 && (p.animState === 'ATTACK' || p.animState === 'PECK')) {
+      /* keep current action pose */
+    } else if (!p.grounded || p.dashTimer > 0) p.animState = 'DASH';
+    else if (hSp > 10.5) p.animState = 'RUN';
+    else if (hSp > 0.6) p.animState = 'WALK';
+    else p.animState = 'IDLE';
+    p.animTime += dt * (sprinting ? 1.6 : 1.0);
+  }
+
+  /** Smooth 60 FPS interpolation for remote entities & gentle reconciliation for local player. */
   public interpolate(state: WorldState, dt: number): void {
-    const k = Math.min(1, dt * 16);
+    const k = 1 - Math.exp(-14 * dt);
+    const pull = 1 - Math.exp(-5 * dt);
     for (const c of state.chickens) {
+      if (c.id === state.localPlayerId) {
+        const t = this.localServerTarget;
+        if (!t) continue;
+        const dist = Math.hypot(t.x - c.x, t.z - c.z);
+        if (dist > 5.0) {
+          c.x = t.x;
+          c.y = t.y;
+          c.z = t.z;
+        } else if (dist > 0.75) {
+          c.x += (t.x - c.x) * pull;
+          c.z += (t.z - c.z) * pull;
+          c.y = Math.max(c.y, getWalkableHeight(c.x, c.z));
+        }
+        continue;
+      }
       const t = this.targets.get(c.id);
       if (!t) continue;
       if (Math.hypot(t.x - c.x, t.z - c.z) > 10) {
-        c.x = t.x; c.y = t.y; c.z = t.z; c.yaw = t.yaw;
+        c.x = t.x;
+        c.y = t.y;
+        c.z = t.z;
+        c.yaw = t.yaw;
       } else {
         c.x += (t.x - c.x) * k;
         c.y += (t.y - c.y) * k;

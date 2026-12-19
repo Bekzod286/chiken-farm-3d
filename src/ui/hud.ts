@@ -112,6 +112,10 @@ export class GameHUD {
   private lastFlockSig = '';
   private lastBaseSig = '';
   private lastDiploSig = '';
+  private lastVictorySig = '';
+  private lastStatsSig = '';
+  private lastMinimapAt = 0;
+  private lastModalAt = 0;
 
   constructor(root: HTMLElement, callbacks: HudCallbacks) {
     this.root = root;
@@ -502,13 +506,23 @@ export class GameHUD {
 
   public setBaseOpen(open: boolean): void {
     this.baseOpen = open;
-    if (open) { this.helpOpen = false; this.diploOpen = false; this.lastBaseSig = ''; }
+    if (open) {
+      this.helpOpen = false;
+      this.diploOpen = false;
+      this.lastBaseSig = '';
+      this.lastModalAt = 0;
+    }
     this.syncModals();
   }
 
   public setDiploOpen(open: boolean): void {
     this.diploOpen = open;
-    if (open) { this.helpOpen = false; this.baseOpen = false; this.lastDiploSig = ''; }
+    if (open) {
+      this.helpOpen = false;
+      this.baseOpen = false;
+      this.lastDiploSig = '';
+      this.lastModalAt = 0;
+    }
     this.syncModals();
   }
 
@@ -833,27 +847,45 @@ export class GameHUD {
       this.chatLog.scrollTop = this.chatLog.scrollHeight;
     }
 
-    this.hpFill.style.width = `${(player.hp / player.maxHp) * 100}%`;
-    this.hpVal.textContent = String(Math.round(player.hp));
-    this.hungerFill.style.width = `${(player.hunger / player.maxHunger) * 100}%`;
-    this.hungerVal.textContent = String(Math.round(player.hunger));
-    this.staminaFill.style.width = `${(player.stamina / player.maxStamina) * 100}%`;
-    this.staminaVal.textContent = String(Math.round(player.stamina));
-
-    this.authorityVal.textContent = `👑 Авторитет: ${Math.round(state.authority)}%`;
-    this.gearLine.textContent = `⚔${player.weaponTier} · 🛡${player.armorTier}`;
-    this.victoryStrip.innerHTML = `<span>⚔ ${state.victory.military}/3</span><span>🤝 ${state.victory.diplomaticAllies}/2</span><span>✨ ${state.victory.goldSeeds}/500 · Ц${state.victory.citadelLevel}</span>`;
-
-    // Quest card
+    const allies = state.chickens.filter((c) => c.role === 'ALLY');
+    const hpR = Math.round(player.hp);
+    const huR = Math.round(player.hunger);
+    const stR = Math.round(player.stamina);
+    const authR = Math.round(state.authority);
     const q = state.quest;
-    this.questStep.textContent = q.completedAllOnboarding ? '4 Клана · Цели победы' : `Текущая цель · ${q.stepIndex} / 4`;
-    this.questTitle.textContent = q.title;
-    this.questDesc.textContent = q.description;
-    this.questCounter.textContent = q.currentStep === 'DEAL_WITH_BULLY' ? (q.bullyResolved ? 'Готово' : 'Укрытие / Бой') : `${Math.floor(q.progress)} / ${q.target}`;
-    this.questFill.style.width = `${Math.min(100, (q.progress / Math.max(1, q.target)) * 100)}%`;
+    const statsSig = `${player.name}|${player.growthStage}|${hpR}/${player.maxHp}|${huR}/${player.maxHunger}|${stR}/${player.maxStamina}|${authR}|${player.weaponTier}|${player.armorTier}|${state.inventory.grain}|${state.inventory.wood}|${state.inventory.stone}|${state.inventory.goldSeeds}|${allies.length}|${q.currentStep}|${q.completedAllOnboarding ? 1 : 0}|${Math.floor(q.progress)}/${q.target}|${q.bullyResolved ? 1 : 0}`;
+    if (statsSig !== this.lastStatsSig) {
+      this.lastStatsSig = statsSig;
+      this.hpFill.style.width = `${(player.hp / player.maxHp) * 100}%`;
+      this.hpVal.textContent = String(hpR);
+      this.hungerFill.style.width = `${(player.hunger / player.maxHunger) * 100}%`;
+      this.hungerVal.textContent = String(huR);
+      this.staminaFill.style.width = `${(player.stamina / player.maxStamina) * 100}%`;
+      this.staminaVal.textContent = String(stR);
+
+      this.authorityVal.textContent = `👑 Авторитет: ${authR}%`;
+      this.gearLine.textContent = `⚔${player.weaponTier} · 🛡${player.armorTier}`;
+
+      this.questStep.textContent = q.completedAllOnboarding ? '4 Клана · Цели победы' : `Текущая цель · ${q.stepIndex} / 4`;
+      this.questTitle.textContent = q.title;
+      this.questDesc.textContent = q.description;
+      this.questCounter.textContent = q.currentStep === 'DEAL_WITH_BULLY' ? (q.bullyResolved ? 'Готово' : 'Укрытие / Бой') : `${Math.floor(q.progress)} / ${q.target}`;
+      this.questFill.style.width = `${Math.min(100, (q.progress / Math.max(1, q.target)) * 100)}%`;
+
+      this.resGrain.textContent = String(state.inventory.grain);
+      this.resWood.textContent = String(state.inventory.wood);
+      this.resStone.textContent = String(state.inventory.stone);
+      this.resGold.textContent = String(state.inventory.goldSeeds);
+      this.resFlock.textContent = String(1 + allies.length);
+    }
+
+    const vSig = `${state.victory.military}|${state.victory.diplomaticAllies}|${state.victory.goldSeeds}|${state.victory.citadelLevel}`;
+    if (vSig !== this.lastVictorySig) {
+      this.lastVictorySig = vSig;
+      this.victoryStrip.innerHTML = `<span>⚔ ${state.victory.military}/3</span><span>🤝 ${state.victory.diplomaticAllies}/2</span><span>✨ ${state.victory.goldSeeds}/500 · Ц${state.victory.citadelLevel}</span>`;
+    }
 
     // Flock Loyalty Panel
-    const allies = state.chickens.filter((c) => c.role === 'ALLY');
     this.flockCard.classList.toggle('hidden', allies.length === 0);
     if (allies.length > 0) {
       this.flockHead.textContent = `${allies.length} / ${state.maxFlockSize}`;
@@ -897,12 +929,6 @@ export class GameHUD {
     else if (tod >= 0.65 && tod < 0.82) this.timeLabel.textContent = '🌇 Закат';
     else this.timeLabel.textContent = '🌙 Ночь';
 
-    this.resGrain.textContent = String(state.inventory.grain);
-    this.resWood.textContent = String(state.inventory.wood);
-    this.resStone.textContent = String(state.inventory.stone);
-    this.resGold.textContent = String(state.inventory.goldSeeds);
-    this.resFlock.textContent = String(1 + allies.length);
-
     this.camBtn.textContent = state.cameraMode === 'STRATEGIST' ? '[V] Стратег' : '[V] Экшен';
     this.camBtn.classList.toggle('active', state.cameraMode === 'STRATEGIST');
 
@@ -918,8 +944,12 @@ export class GameHUD {
       this.worldPrompt.classList.add('hidden');
     }
 
-    if (this.baseOpen) this.renderBaseModal(state);
-    if (this.diploOpen) this.renderDiploModal(state);
+    const nowMs = performance.now();
+    if ((this.baseOpen || this.diploOpen) && nowMs - this.lastModalAt >= 160) {
+      this.lastModalAt = nowMs;
+      if (this.baseOpen) this.renderBaseModal(state);
+      if (this.diploOpen) this.renderDiploModal(state);
+    }
 
     // Victory modal
     const showVictory = state.victory.achieved !== null && !state.victory.dismissed;
@@ -943,6 +973,9 @@ export class GameHUD {
         .join('');
     }
 
-    this.drawMinimap(state);
+    if (nowMs - this.lastMinimapAt >= 80) {
+      this.lastMinimapAt = nowMs;
+      this.drawMinimap(state);
+    }
   }
 }
