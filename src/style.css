@@ -837,7 +837,7 @@ body {
 .lobby-bg-scrim {
   position: absolute;
   inset: 0;
-  background: radial-gradient(circle at center, rgba(6, 12, 20, 0.12) 0%, rgba(4, 8, 14, 0.38) 100%);
+  background: radial-gradient(circle at center, rgba(4, 8, 14, 0.04) 0%, rgba(4, 8, 14, 0.22) 100%);
   pointer-events: none;
   z-index: 1;
 }
@@ -860,8 +860,8 @@ body {
   padding: 7px 14px;
   border-radius: 999px;
   border: 1px solid rgba(255, 224, 140, 0.42);
-  background: rgba(12, 20, 32, 0.52);
-  backdrop-filter: blur(8px);
+  background: rgba(8, 14, 24, 0.32);
+  backdrop-filter: blur(3px);
   color: #fff6dc;
   font-size: 12px;
   font-weight: 700;
@@ -879,10 +879,12 @@ body {
 .menu-card {
   width: min(440px, 92vw);
   padding: 26px 28px;
-  background: rgba(12, 20, 32, 0.48);
-  backdrop-filter: blur(6px);
-  border-color: rgba(255, 224, 140, 0.42);
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+  background: rgba(8, 14, 24, 0.20);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+  border-color: rgba(255, 224, 140, 0.45);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.35);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.9);
 }
 
 .lobby-card-wide {
@@ -922,7 +924,7 @@ body {
 
 .menu-field input,
 .menu-join-row input {
-  background: rgba(255, 255, 255, 0.1);
+  background: rgba(8, 14, 24, 0.32);
   border: 1px solid rgba(255, 255, 255, 0.24);
   border-radius: 9px;
   padding: 9px 12px;
@@ -981,14 +983,14 @@ body {
 }
 
 .lobby-slot {
-  background: rgba(12, 20, 32, 0.42);
-  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(8, 14, 24, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.24);
   border-radius: 10px;
   padding: 10px 12px;
 }
 
 .lobby-slot.mine {
-  background: rgba(52, 211, 153, 0.18);
+  background: rgba(52, 211, 153, 0.16);
 }
 
 .lobby-footer {
