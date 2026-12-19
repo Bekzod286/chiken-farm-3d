@@ -21,6 +21,8 @@ const CLAN_DISPLAY: Record<ClanId, { label: string; color: string; desc: string 
 
 export class LobbyUI {
   private readonly el: HTMLDivElement;
+  private readonly bgVideo: HTMLVideoElement;
+  private readonly contentEl: HTMLDivElement;
   private readonly cb: LobbyCallbacks;
   public mode: 'MENU' | 'LOBBY' | 'GAME' = 'MENU';
   private localPlayerId = '';
@@ -31,8 +33,29 @@ export class LobbyUI {
     this.cb = callbacks;
     this.el = document.createElement('div');
     this.el.className = 'lobby-backdrop';
+
+    // Persistent fullscreen looping preview video behind Menu & Lobby cards
+    this.bgVideo = document.createElement('video');
+    this.bgVideo.className = 'lobby-bg-video';
+    this.bgVideo.src = '/lobby-bg.mp4';
+    this.bgVideo.autoplay = true;
+    this.bgVideo.loop = true;
+    this.bgVideo.muted = true;
+    this.bgVideo.playsInline = true;
+    this.bgVideo.preload = 'auto';
+    this.el.appendChild(this.bgVideo);
+
+    const scrim = document.createElement('div');
+    scrim.className = 'lobby-bg-scrim';
+    this.el.appendChild(scrim);
+
+    this.contentEl = document.createElement('div');
+    this.contentEl.className = 'lobby-content';
+    this.el.appendChild(this.contentEl);
+
     parent.appendChild(this.el);
     this.renderMenu();
+    void this.bgVideo.play().catch(() => {});
   }
 
   public setPlayerId(id: string): void {
@@ -42,13 +65,18 @@ export class LobbyUI {
   public setMode(mode: 'MENU' | 'LOBBY' | 'GAME'): void {
     this.mode = mode;
     this.el.classList.toggle('hidden', mode === 'GAME');
+    if (mode === 'GAME') {
+      this.bgVideo.pause();
+    } else {
+      void this.bgVideo.play().catch(() => {});
+    }
     if (mode === 'MENU') this.renderMenu();
     else if (mode === 'LOBBY' && this.currentLobby) this.renderLobby(this.currentLobby);
   }
 
   public showError(msg: string): void {
     this.errorMsg = msg;
-    const errEl = this.el.querySelector('#lobby-err');
+    const errEl = this.contentEl.querySelector('#lobby-err');
     if (errEl) errEl.textContent = msg;
   }
 
@@ -59,7 +87,7 @@ export class LobbyUI {
   }
 
   private renderMenu(): void {
-    this.el.innerHTML = `
+    this.contentEl.innerHTML = `
       <div class="panel menu-card">
         <div class="menu-kicker">ШВЕЙЦАРСКИЕ АЛЬПЫ · 3D 4X</div>
         <h1 class="menu-title">Чикен Фарм:<br />Альпийская Цивилизация</h1>
@@ -84,14 +112,14 @@ export class LobbyUI {
       </div>
     `;
 
-    const nameInp = this.el.querySelector('#inp-name') as HTMLInputElement;
-    const codeInp = this.el.querySelector('#inp-code') as HTMLInputElement;
+    const nameInp = this.contentEl.querySelector('#inp-name') as HTMLInputElement;
+    const codeInp = this.contentEl.querySelector('#inp-code') as HTMLInputElement;
 
-    this.el.querySelector('#btn-sp')!.addEventListener('click', () => this.cb.onSingleplayer());
-    this.el.querySelector('#btn-create')!.addEventListener('click', () => {
+    this.contentEl.querySelector('#btn-sp')!.addEventListener('click', () => this.cb.onSingleplayer());
+    this.contentEl.querySelector('#btn-create')!.addEventListener('click', () => {
       this.cb.onCreateRoom(nameInp.value.trim() || PROTAGONIST_NAME);
     });
-    this.el.querySelector('#btn-join')!.addEventListener('click', () => {
+    this.contentEl.querySelector('#btn-join')!.addEventListener('click', () => {
       const code = codeInp.value.trim().toUpperCase();
       if (code.length < 3) {
         this.showError('Введите 4-значный код комнаты.');
@@ -134,7 +162,7 @@ export class LobbyUI {
       })
       .join('');
 
-    this.el.innerHTML = `
+    this.contentEl.innerHTML = `
       <div class="panel menu-card lobby-card-wide">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
           <div>
@@ -166,19 +194,19 @@ export class LobbyUI {
       </div>
     `;
 
-    this.el.querySelectorAll('button[data-pick-clan]').forEach((btn) => {
+    this.contentEl.querySelectorAll('button[data-pick-clan]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const clanId = (btn as HTMLButtonElement).dataset.pickClan as ClanId;
         this.cb.onUpdatePlayer({ clanId });
       });
     });
 
-    const nameInp = this.el.querySelector('#lobby-name') as HTMLInputElement;
+    const nameInp = this.contentEl.querySelector('#lobby-name') as HTMLInputElement;
     nameInp.addEventListener('change', () => this.cb.onUpdatePlayer({ name: nameInp.value.trim() }));
-    this.el.querySelector('#btn-ready')!.addEventListener('click', () => {
+    this.contentEl.querySelector('#btn-ready')!.addEventListener('click', () => {
       this.cb.onUpdatePlayer({ ready: !(me?.ready ?? false) });
     });
-    this.el.querySelector('#btn-back')!.addEventListener('click', () => this.cb.onBackToMenu());
-    this.el.querySelector('#btn-start')?.addEventListener('click', () => this.cb.onStartMatch());
+    this.contentEl.querySelector('#btn-back')!.addEventListener('click', () => this.cb.onBackToMenu());
+    this.contentEl.querySelector('#btn-start')?.addEventListener('click', () => this.cb.onStartMatch());
   }
 }

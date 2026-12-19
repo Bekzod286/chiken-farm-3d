@@ -815,12 +815,41 @@ body {
 .lobby-backdrop {
   position: fixed;
   inset: 0;
-  background: radial-gradient(circle at 50% 25%, #162234 0%, #0b121c 58%, #04070c 100%);
+  background: #050910;
   display: flex;
   align-items: center;
   justify-content: center;
   z-index: 40;
   pointer-events: auto;
+  overflow: hidden;
+}
+
+.lobby-bg-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.lobby-bg-scrim {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at center, rgba(6, 12, 20, 0.28) 0%, rgba(4, 8, 14, 0.62) 100%);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.lobby-content {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 16px;
 }
 
 .menu-card {
