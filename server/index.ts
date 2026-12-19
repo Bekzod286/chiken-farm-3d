@@ -256,7 +256,7 @@ function startRoomSimulation(room: Room): void {
         snapshot: buildSnapshotFor(room.state, c.clanId),
       });
     }
-  }, 66);
+  }, 80);
 }
 
 // ---------- Single-Port HTTP Server (Health Check + Static dist/ SPA) ----------

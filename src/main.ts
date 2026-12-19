@@ -654,10 +654,19 @@ function frame(now: number): void {
     const moveSig = `${input.moveForward},${input.moveRight},${input.dashHeld ? 1 : 0},${input.cameraMode}`;
 
     mpSendTimer += dt;
-    if (hasEdge || moveSig !== lastMpMoveSig || mpSendTimer >= 0.05) {
+    if (hasEdge || moveSig !== lastMpMoveSig || mpSendTimer >= 0.066) {
       mpSendTimer = 0;
       lastMpMoveSig = moveSig;
-      net.sendInput({ ...input, ...mpEdges });
+      const me = getLocalChicken();
+      net.sendInput({
+        ...input,
+        ...mpEdges,
+        px: Math.round(me.x * 100) / 100,
+        py: Math.round(me.y * 100) / 100,
+        pz: Math.round(me.z * 100) / 100,
+        pyaw: Math.round(me.yaw * 100) / 100,
+        pAnim: me.animState,
+      });
       mpEdges = {
         jumpPressed: false,
         dashBurstPressed: false,

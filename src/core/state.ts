@@ -318,6 +318,11 @@ export interface InputSnapshot {
   skipHatchPressed: boolean;
   cycleTimeOfDayPressed?: boolean;
   orderPressed?: FlockOrder | null;
+  px?: number;
+  py?: number;
+  pz?: number;
+  pyaw?: number;
+  pAnim?: ChickenAnimState;
 }
 
 export interface WorldState {

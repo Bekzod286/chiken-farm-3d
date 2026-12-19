@@ -47,7 +47,6 @@ export class NetworkClient {
 
   // Authoritative targets for 60 FPS smooth spatial interpolation
   private readonly targets = new Map<string, { x: number; y: number; z: number; yaw: number }>();
-  private localServerTarget: { x: number; y: number; z: number } | null = null;
 
   constructor(callbacks: NetCallbacks) {
     this.cb = callbacks;
@@ -172,7 +171,6 @@ export class NetworkClient {
     this.ws = null;
     this.connected = false;
     this.targets.clear();
-    this.localServerTarget = null;
   }
 
   /** Reconcile authoritative 20 Hz server snapshot into local WorldState while queueing smooth targets. */
@@ -224,8 +222,7 @@ export class NetworkClient {
       aliveIds.add(sc.id);
       const prev = existingById.get(sc.id);
       if (sc.id === snap.localPlayerId) {
-        this.localServerTarget = { x: sc.x, y: sc.y, z: sc.z };
-        if (prev && Math.hypot(prev.x - sc.x, prev.z - sc.z) < 6) {
+        if (prev && Math.hypot(prev.x - sc.x, prev.z - sc.z) < 20) {
           return {
             ...sc,
             x: prev.x,
@@ -337,26 +334,11 @@ export class NetworkClient {
     p.animTime += dt * (sprinting ? 1.6 : 1.0);
   }
 
-  /** Smooth 60 FPS interpolation for remote entities & gentle reconciliation for local player. */
+  /** Smooth 60 FPS interpolation for remote entities (zero rubber-banding for local player!). */
   public interpolate(state: WorldState, dt: number): void {
-    const k = 1 - Math.exp(-14 * dt);
-    const pull = 1 - Math.exp(-5 * dt);
+    const k = 1 - Math.exp(-12 * dt);
     for (const c of state.chickens) {
-      if (c.id === state.localPlayerId) {
-        const t = this.localServerTarget;
-        if (!t) continue;
-        const dist = Math.hypot(t.x - c.x, t.z - c.z);
-        if (dist > 5.0) {
-          c.x = t.x;
-          c.y = t.y;
-          c.z = t.z;
-        } else if (dist > 0.75) {
-          c.x += (t.x - c.x) * pull;
-          c.z += (t.z - c.z) * pull;
-          c.y = Math.max(c.y, getWalkableHeight(c.x, c.z));
-        }
-        continue;
-      }
+      if (c.id === state.localPlayerId) continue;
       const t = this.targets.get(c.id);
       if (!t) continue;
       if (Math.hypot(t.x - c.x, t.z - c.z) > 10) {

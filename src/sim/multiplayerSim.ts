@@ -537,16 +537,32 @@ export function stepMultiplayerTick(
       p.grounded = false;
     }
 
-    const res = resolveMovementWithSlide(p.x + p.vx * dt, p.z + p.vz * dt, p.vx, p.vz, 0.78);
-    p.x = res.x; p.z = res.z; p.vx = res.vx; p.vz = res.vz;
+    if (input.px !== undefined && input.pz !== undefined && Number.isFinite(input.px) && Number.isFinite(input.pz)) {
+      const dist = Math.hypot(input.px - p.x, input.pz - p.z);
+      const tx = dist > 14 ? p.x + ((input.px - p.x) / dist) * 14 : input.px;
+      const tz = dist > 14 ? p.z + ((input.pz - p.z) / dist) * 14 : input.pz;
+      const res = resolveMovementWithSlide(tx, tz, 0, 0, 0.78);
+      p.x = res.x;
+      p.z = res.z;
+      const gy = getWalkableHeight(p.x, p.z);
+      p.y = Math.max(gy, Number.isFinite(input.py) ? (input.py as number) : gy);
+      if (input.pyaw !== undefined && Number.isFinite(input.pyaw)) p.yaw = input.pyaw;
+      p.animState = input.pAnim ?? (dist > 0.35 ? (sprinting ? 'RUN' : 'WALK') : 'IDLE');
+      p.animTime += dt * (sprinting ? 1.6 : 1.0);
+    } else {
+      const res = resolveMovementWithSlide(p.x + p.vx * dt, p.z + p.vz * dt, p.vx, p.vz, 0.78);
+      p.x = res.x; p.z = res.z; p.vx = res.vx; p.vz = res.vz;
 
-    const gy = getWalkableHeight(p.x, p.z);
-    p.vy -= 22.5 * dt;
-    p.y += p.vy * dt;
-    if (p.y <= gy) { p.y = gy; p.vy = 0; p.grounded = true; }
+      const gy = getWalkableHeight(p.x, p.z);
+      p.vy -= 22.5 * dt;
+      p.y += p.vy * dt;
+      if (p.y <= gy) { p.y = gy; p.vy = 0; p.grounded = true; }
+
+      const hSp = Math.hypot(p.vx, p.vz);
+      if (moving && hSp > 0.25) p.yaw = lerpAngle(p.yaw, Math.atan2(-wx, -wz), 1 - Math.exp(-22 * dt));
+    }
 
     const hSp = Math.hypot(p.vx, p.vz);
-    if (moving && hSp > 0.25) p.yaw = lerpAngle(p.yaw, Math.atan2(-wx, -wz), 1 - Math.exp(-22 * dt));
 
     if (input.attackPressed && p.attackCooldown <= 0) {
       p.attackCooldown = 0.36;
