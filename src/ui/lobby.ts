@@ -68,12 +68,18 @@ export class LobbyUI {
     this.bgVideo.preload = 'auto';
     this.el.appendChild(this.bgVideo);
 
-    // Persistent looping background lobby music track
+    // Persistent looping background lobby music track (starts immediately on load)
     this.bgAudio = document.createElement('audio');
     this.bgAudio.src = '/lobby-music.m4a';
+    this.bgAudio.autoplay = true;
     this.bgAudio.loop = true;
     this.bgAudio.preload = 'auto';
     this.bgAudio.volume = this.volume;
+    this.bgAudio.addEventListener('canplay', () => {
+      if (this.mode !== 'GAME' && !this.userMuted && this.volume > 0 && this.bgAudio.paused) {
+        this.startBgMedia();
+      }
+    });
     this.el.appendChild(this.bgAudio);
 
     const scrim = document.createElement('div');
@@ -153,16 +159,15 @@ export class LobbyUI {
   private armAudioUnlock(): void {
     if (this.unlockBound) return;
     this.unlockBound = true;
+    const events = ['pointerdown', 'mousedown', 'click', 'touchstart', 'keydown'] as const;
     const unlock = () => {
       this.unlockBound = false;
-      window.removeEventListener('pointerdown', unlock);
-      window.removeEventListener('keydown', unlock);
+      for (const ev of events) window.removeEventListener(ev, unlock, true);
       if (this.mode === 'GAME' || this.userMuted || this.volume === 0) return;
       this.applyVolume();
       void this.bgAudio.play().then(() => this.syncAudioUI(false)).catch(() => {});
     };
-    window.addEventListener('pointerdown', unlock);
-    window.addEventListener('keydown', unlock);
+    for (const ev of events) window.addEventListener(ev, unlock, true);
   }
 
   private startBgMedia(): void {
