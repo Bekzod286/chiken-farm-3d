@@ -59,9 +59,74 @@ interface ParticleItem {
   vx: number;
   vy: number;
   vz: number;
+  rx: number;
+  ry: number;
   life: number;
   maxLife: number;
   gravity: number;
+  isFeather: boolean;
+}
+
+interface PickupOrb {
+  mesh: THREE.Mesh;
+  sx: number;
+  sy: number;
+  sz: number;
+  age: number;
+  duration: number;
+  active: boolean;
+}
+
+interface LanternSpot {
+  x: number;
+  y: number;
+  z: number;
+  parent: THREE.Object3D;
+}
+
+const CLAN_ID_ORDER: ClanId[] = ['ALPINE_SUN', 'MATTERHORN_CREST', 'BROOK_VALLEY', 'PINE_RIDGE'];
+
+// Pre-allocated scratch math objects (zero per-frame GC allocations!)
+const _sunDir = new THREE.Vector3();
+const _moonDir = new THREE.Vector3(-0.34, 0.56, -0.76).normalize();
+const _activeLightDir = new THREE.Vector3();
+const _tmpColorA = new THREE.Color();
+const _tmpColorB = new THREE.Color();
+const _tmpColorC = new THREE.Color();
+const _sunDay = new THREE.Color(0xfff4d8);
+const _sunWarm = new THREE.Color(0xff9c54);
+const _moonCol = new THREE.Color(0x8fb2e8);
+const _cloudDay = new THREE.Color(0xffffff);
+const _cloudSunset = new THREE.Color(0xffbfa0);
+const _cloudNight = new THREE.Color(0x526b99);
+const _cloudShDay = new THREE.Color(0xc2d5eb);
+const _cloudShSunset = new THREE.Color(0x9a6d85);
+const _cloudShNight = new THREE.Color(0x27395c);
+const _hemiSkyDay = new THREE.Color(0xc2e2ff);
+const _hemiSkySunset = new THREE.Color(0xe69e80);
+const _hemiSkyNight = new THREE.Color(0x263b66);
+const _hemiGndDay = new THREE.Color(0x5c773e);
+const _hemiGndNight = new THREE.Color(0x182433);
+const _fogDay = new THREE.Color(0xbfd9f2);
+const _fogSunset = new THREE.Color(0xeea173);
+const _fogNight = new THREE.Color(0x21365c);
+const _rimDay = new THREE.Color(0xffe7b8);
+const _rimSunset = new THREE.Color(0xffb470);
+const _lanternWorldPos = new THREE.Vector3();
+
+function mergeNormalized(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const norm = parts.map((raw) => {
+    const g = raw.index ? raw.toNonIndexed() : raw.clone();
+    if (!g.attributes.normal) g.computeVertexNormals();
+    if (!g.attributes.uv) {
+      g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+    }
+    raw.dispose();
+    return g;
+  });
+  const merged = mergeGeometries(norm, false);
+  norm.forEach((g) => g.dispose());
+  return merged;
 }
 
 interface EggShard {
@@ -100,9 +165,17 @@ export class AlpineWorld {
   private readonly waterMat: THREE.ShaderMaterial;
   private readonly firefliesMat: THREE.ShaderMaterial;
   private readonly windTimeUniform = { value: 0 };
+  private readonly grassFocusUniform = { value: new THREE.Vector2(0, 0) };
+  private readonly grassCullDistUniform = { value: 66 };
+  private grassMesh: THREE.InstancedMesh | null = null;
+  private grassMaxCount = 0;
+  private flowerMesh: THREE.InstancedMesh | null = null;
+  private flowerMaxCount = 0;
+  private currentShadowDist = 34;
 
   private readonly windowMats: THREE.MeshStandardMaterial[] = [];
-  private readonly lanternLights: THREE.PointLight[] = [];
+  private readonly lanternSpots: LanternSpot[] = [];
+  private readonly lanternPool: THREE.PointLight[] = [];
   private readonly lanternBulbs: THREE.MeshBasicMaterial[] = [];
 
   private readonly clanRings: THREE.Mesh[] = [];
@@ -115,11 +188,18 @@ export class AlpineWorld {
   private readonly beaconSecGroup = new THREE.Group();
   private readonly beaconSecBeam: THREE.Mesh;
 
+  // Dynamic Alpine Event visuals (Hawk shadow & Event zone marker ring/beam)
+  private readonly hawkShadowMesh: THREE.Mesh;
+  private readonly eventZoneRing: THREE.Mesh;
+  private readonly eventZoneBeam: THREE.Mesh;
+
   private readonly resourceVisuals = new Map<string, ResourceVisual>();
+  private readonly resourceGeoCache = new Map<ResourceType, { geo: THREE.BufferGeometry; mat: THREE.MeshStandardMaterial }>();
   private readonly campVisuals = new Map<string, THREE.Group>();
   private readonly campBanners: THREE.Mesh[] = [];
   private readonly builtStructureKeys = new Set<string>();
   private readonly structureGroup = new THREE.Group();
+  private lastStructureSig = '';
 
   // Hatching egg scene
   private readonly hatchGroup = new THREE.Group();
@@ -134,8 +214,10 @@ export class AlpineWorld {
   private eggExplodeTimer = 0;
   private lastHatchProgress = -1;
 
-  // Lightweight pooled particles
+  // Lightweight pooled particles, feathers & flying pickup orbs
   private readonly particles: ParticleItem[] = [];
+  private readonly feathers: ParticleItem[] = [];
+  private readonly pickupOrbs: PickupOrb[] = [];
   private readonly particleGroup = new THREE.Group();
   private readonly dummy = new THREE.Object3D();
 
@@ -188,7 +270,7 @@ export class AlpineWorld {
     this.sunLight.shadow.mapSize.set(1536, 1536);
     this.sunLight.shadow.camera.near = 10;
     this.sunLight.shadow.camera.far = 230;
-    const d = 62;
+    const d = this.currentShadowDist;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
@@ -197,6 +279,14 @@ export class AlpineWorld {
     this.sunLight.shadow.normalBias = 0.04;
     this.group.add(this.sunLight);
     this.group.add(this.sunLight.target);
+
+    // Fixed pool of 4 dynamic PointLights placed on the 4 nearest lanterns during dusk/night!
+    for (let i = 0; i < 4; i++) {
+      const pl = new THREE.PointLight(0xffaa44, 0, 24, 1.4);
+      pl.visible = false;
+      this.group.add(pl);
+      this.lanternPool.push(pl);
+    }
 
     // 5. Textured terrain heightmap
     this.group.add(this.buildTerrainMesh());
@@ -249,6 +339,37 @@ export class AlpineWorld {
     this.beaconDiamond = beaconBuilt.diamond;
     this.beaconSecBeam = beaconBuilt.secBeam;
 
+    // Alpine Event visuals: sweeping Hawk Shadow + Event zone marker ring/beam
+    const hawkGeo = new THREE.CircleGeometry(16, 28);
+    hawkGeo.rotateX(-Math.PI / 2);
+    this.hawkShadowMesh = new THREE.Mesh(
+      hawkGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0x0b1018,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+      }),
+    );
+    this.hawkShadowMesh.visible = false;
+    this.group.add(this.hawkShadowMesh);
+
+    const evRingGeo = new THREE.RingGeometry(8.6, 9.2, 48);
+    evRingGeo.rotateX(-Math.PI / 2);
+    this.eventZoneRing = new THREE.Mesh(
+      evRingGeo,
+      new THREE.MeshBasicMaterial({ color: 0xffd24a, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false }),
+    );
+    this.eventZoneRing.visible = false;
+    this.group.add(this.eventZoneRing);
+
+    this.eventZoneBeam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.45, 0.9, 26, 12, 1, true),
+      new THREE.MeshBasicMaterial({ color: 0xffd24a, transparent: true, opacity: 0.14, side: THREE.DoubleSide, depthWrite: false }),
+    );
+    this.eventZoneBeam.visible = false;
+    this.group.add(this.eventZoneBeam);
+
     // Interactive Hatching Eggshell Scene
     const eggAssets = this.buildHatchEgg();
     this.eggInnerMat = eggAssets.innerMat;
@@ -259,20 +380,78 @@ export class AlpineWorld {
     this.eggLight = eggAssets.light;
     this.group.add(this.hatchGroup);
 
-    // Pre-allocate lightweight particle pool
-    const pGeo = new THREE.SphereGeometry(0.1, 6, 6);
-    for (let i = 0; i < 64; i++) {
+    // Pre-allocate lightweight particle, feather & pickup-orb pools (zero GC during gameplay!)
+    const pGeo = new THREE.SphereGeometry(0.1, 6, 5);
+    for (let i = 0; i < 48; i++) {
       const m = new THREE.Mesh(
         pGeo,
         new THREE.MeshBasicMaterial({ color: 0xffdf6b, transparent: true, opacity: 1 }),
       );
       m.visible = false;
       this.particleGroup.add(m);
-      this.particles.push({ mesh: m, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 1, gravity: 9 });
+      this.particles.push({ mesh: m, vx: 0, vy: 0, vz: 0, rx: 0, ry: 0, life: 0, maxLife: 1, gravity: 9, isFeather: false });
+    }
+
+    const fGeo = new THREE.PlaneGeometry(0.24, 0.11);
+    for (let i = 0; i < 36; i++) {
+      const m = new THREE.Mesh(
+        fGeo,
+        new THREE.MeshBasicMaterial({ color: 0xfff0cc, transparent: true, opacity: 1, side: THREE.DoubleSide }),
+      );
+      m.visible = false;
+      this.particleGroup.add(m);
+      this.feathers.push({ mesh: m, vx: 0, vy: 0, vz: 0, rx: 0, ry: 0, life: 0, maxLife: 1, gravity: 2.2, isFeather: true });
+    }
+
+    const orbGeo = new THREE.OctahedronGeometry(0.2, 0);
+    for (let i = 0; i < 16; i++) {
+      const m = new THREE.Mesh(
+        orbGeo,
+        new THREE.MeshBasicMaterial({ color: 0xffd747, transparent: true, opacity: 1 }),
+      );
+      m.visible = false;
+      this.particleGroup.add(m);
+      this.pickupOrbs.push({ mesh: m, sx: 0, sy: 0, sz: 0, age: 0, duration: 0.36, active: false });
     }
 
     // Generate cached IBL map for initial DAY lighting immediately
     this.updateEnvironmentMap('DAY');
+  }
+
+  public applyQualityPreset(preset: 'PERFORMANCE' | 'BALANCED' | 'HIGH', renderer: THREE.WebGLRenderer): void {
+    const dpr = window.devicePixelRatio || 1;
+    if (preset === 'PERFORMANCE') {
+      renderer.setPixelRatio(Math.min(dpr, 1.0));
+      this.grassCullDistUniform.value = 46;
+      if (this.grassMesh) this.grassMesh.count = Math.floor(this.grassMaxCount * 0.42);
+      if (this.flowerMesh) this.flowerMesh.count = Math.floor(this.flowerMaxCount * 0.5);
+      if (this.sunLight.shadow.mapSize.x !== 1024) {
+        this.sunLight.shadow.mapSize.set(1024, 1024);
+        this.sunLight.shadow.map?.dispose();
+        this.sunLight.shadow.map = null;
+      }
+    } else if (preset === 'HIGH') {
+      renderer.setPixelRatio(Math.min(dpr, 1.5));
+      this.grassCullDistUniform.value = 92;
+      if (this.grassMesh) this.grassMesh.count = this.grassMaxCount;
+      if (this.flowerMesh) this.flowerMesh.count = this.flowerMaxCount;
+      if (this.sunLight.shadow.mapSize.x !== 2048) {
+        this.sunLight.shadow.mapSize.set(2048, 2048);
+        this.sunLight.shadow.map?.dispose();
+        this.sunLight.shadow.map = null;
+      }
+    } else {
+      renderer.setPixelRatio(Math.min(dpr, 1.35));
+      this.grassCullDistUniform.value = 66;
+      if (this.grassMesh) this.grassMesh.count = Math.floor(this.grassMaxCount * 0.72);
+      if (this.flowerMesh) this.flowerMesh.count = Math.floor(this.flowerMaxCount * 0.8);
+      if (this.sunLight.shadow.mapSize.x !== 1536) {
+        this.sunLight.shadow.mapSize.set(1536, 1536);
+        this.sunLight.shadow.map?.dispose();
+        this.sunLight.shadow.map = null;
+      }
+    }
+    renderer.setSize(window.innerWidth, window.innerHeight);
   }
 
   /** Lazily bake & cache PMREM sky IBL textures per mood (DAY / SUNSET / NIGHT) for zero stutter. */
@@ -829,10 +1008,8 @@ export class AlpineWorld {
     bulb.position.set(x, y - 0.02, z);
     parent.add(bulb);
 
-    const pLight = new THREE.PointLight(0xffaa44, 1.6, 22, 1.4);
-    pLight.position.set(x, y - 0.1, z);
-    parent.add(pLight);
-    this.lanternLights.push(pLight);
+    // Register spot into our 4-light pool instead of spawning dozens of expensive scene PointLights!
+    this.lanternSpots.push({ x, y: y - 0.1, z, parent });
   }
 
   private buildMainBarn(): THREE.Mesh {
@@ -1051,37 +1228,43 @@ export class AlpineWorld {
     });
     const railMat = new THREE.MeshStandardMaterial({ color: 0x563820, roughness: 0.9 });
 
+    const plankParts: THREE.BufferGeometry[] = [];
     const plankCount = 16;
     for (let i = 0; i <= plankCount; i++) {
       const t = (i / plankCount) * 2 - 1;
       const x = center.x + t * hw;
       const y = getBridgeDeckHeight(x);
-      const plank = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.2, 4.8), woodMat);
-      plank.position.set(x, y - 0.1, BRIDGE_Z);
-      plank.castShadow = true;
-      plank.receiveShadow = true;
-      bridge.add(plank);
+      const pg = new THREE.BoxGeometry(0.68, 0.2, 4.8);
+      pg.translate(x, y - 0.1, BRIDGE_Z);
+      plankParts.push(pg);
     }
+    const planksMesh = new THREE.Mesh(mergeNormalized(plankParts), woodMat);
+    planksMesh.castShadow = true;
+    planksMesh.receiveShadow = true;
+    bridge.add(planksMesh);
 
+    const railParts: THREE.BufferGeometry[] = [];
     for (const side of [-2.25, 2.25]) {
       for (let i = 0; i <= 4; i++) {
         const t = (i / 4) * 2 - 1;
         const x = center.x + t * (hw - 0.4);
         const y = getBridgeDeckHeight(x);
-        const post = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1.25, 0.24), railMat);
-        post.position.set(x, y + 0.55, BRIDGE_Z + side);
-        post.castShadow = true;
-        bridge.add(post);
+        const post = new THREE.BoxGeometry(0.24, 1.25, 0.24);
+        post.translate(x, y + 0.55, BRIDGE_Z + side);
+        railParts.push(post);
       }
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(hw * 2, 0.16, 0.16), railMat);
-      rail.position.set(center.x, getBridgeDeckHeight(center.x) + 1.0, BRIDGE_Z + side);
-      bridge.add(rail);
+      const rail = new THREE.BoxGeometry(hw * 2, 0.16, 0.16);
+      rail.translate(center.x, getBridgeDeckHeight(center.x) + 1.0, BRIDGE_Z + side);
+      railParts.push(rail);
     }
+    const railsMesh = new THREE.Mesh(mergeNormalized(railParts), railMat);
+    railsMesh.castShadow = true;
+    bridge.add(railsMesh);
 
     this.group.add(bridge);
   }
 
-  /** Build wooden fences directly from FENCE_SEGMENTS so colliders & visuals align 1:1. */
+  /** Build ALL wooden fences merged into 1 single draw call (~200 -> 1!) synced 1:1 with FENCE_SEGMENTS. */
   private buildFences(): void {
     const railMat = new THREE.MeshStandardMaterial({
       map: this.timberPBR.map,
@@ -1091,6 +1274,7 @@ export class AlpineWorld {
       roughness: 0.9,
     });
 
+    const parts: THREE.BufferGeometry[] = [];
     for (const seg of FENCE_SEGMENTS) {
       const dist = Math.hypot(seg.bx - seg.ax, seg.bz - seg.az);
       const posts = Math.max(2, Math.floor(dist / 4.0));
@@ -1104,26 +1288,30 @@ export class AlpineWorld {
         const y1 = getTerrainHeight(x1, z1);
         const y2 = getTerrainHeight(x2, z2);
 
-        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 1.2, 6), railMat);
-        post.position.set(x1, y1 + 0.55, z1);
-        post.castShadow = true;
-        this.group.add(post);
+        const post = new THREE.CylinderGeometry(0.11, 0.14, 1.2, 6);
+        post.translate(x1, y1 + 0.55, z1);
+        parts.push(post);
 
         const segLen = Math.hypot(x2 - x1, z2 - z1);
         const ang = Math.atan2(x2 - x1, z2 - z1);
         for (const ry of [0.45, 0.88]) {
-          const bar = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.11, segLen), railMat);
-          bar.position.set((x1 + x2) * 0.5, (y1 + y2) * 0.5 + ry, (z1 + z2) * 0.5);
-          bar.rotation.y = ang;
-          bar.castShadow = true;
-          this.group.add(bar);
+          const bar = new THREE.BoxGeometry(0.11, 0.11, segLen);
+          bar.rotateY(ang);
+          bar.translate((x1 + x2) * 0.5, (y1 + y2) * 0.5 + ry, (z1 + z2) * 0.5);
+          parts.push(bar);
         }
       }
       const endY = getTerrainHeight(seg.bx, seg.bz);
-      const endPost = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 1.2, 6), railMat);
-      endPost.position.set(seg.bx, endY + 0.55, seg.bz);
-      endPost.castShadow = true;
-      this.group.add(endPost);
+      const endPost = new THREE.CylinderGeometry(0.11, 0.14, 1.2, 6);
+      endPost.translate(seg.bx, endY + 0.55, seg.bz);
+      parts.push(endPost);
+    }
+
+    if (parts.length > 0) {
+      const fenceMesh = new THREE.Mesh(mergeNormalized(parts), railMat);
+      fenceMesh.castShadow = true;
+      fenceMesh.receiveShadow = true;
+      this.group.add(fenceMesh);
     }
   }
 
@@ -1332,13 +1520,24 @@ export class AlpineWorld {
     this.group.add(inst);
   }
 
-  /** Attach rolling world-space wind displacement to grass/wheat instanced materials. */
-  private applyWindShader(mat: THREE.MeshStandardMaterial, key: string, amp: number, heightScale: number): void {
+  /** Attach rolling world-space wind displacement + smooth distance culling to grass/wheat/flowers. */
+  private applyWindShader(
+    mat: THREE.MeshStandardMaterial,
+    key: string,
+    amp: number,
+    heightScale: number,
+    cullByDistance = false,
+  ): void {
     mat.customProgramCacheKey = () => key;
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uWindTime = this.windTimeUniform;
+      if (cullByDistance) {
+        shader.uniforms.uGrassFocus = this.grassFocusUniform;
+        shader.uniforms.uGrassCullDist = this.grassCullDistUniform;
+      }
       shader.vertexShader =
         `uniform float uWindTime;\n` +
+        (cullByDistance ? `uniform vec2 uGrassFocus;\nuniform float uGrassCullDist;\n` : '') +
         shader.vertexShader.replace(
           '#include <begin_vertex>',
           `
@@ -1348,6 +1547,13 @@ export class AlpineWorld {
           #ifdef USE_INSTANCING
             wInst = instanceMatrix * wInst;
           #endif
+          ${
+            cullByDistance
+              ? `float gd = length(wInst.xz - uGrassFocus);
+                 float gVis = 1.0 - smoothstep(uGrassCullDist * 0.72, uGrassCullDist, gd);
+                 transformed *= gVis;`
+              : ''
+          }
           float gust = sin(uWindTime * 2.15 + wInst.x * 0.28 + wInst.z * 0.22) * 0.65
                      + sin(uWindTime * 3.8 + wInst.x * 0.65 - wInst.z * 0.4) * 0.35;
           transformed.x += gust * bend * bend * ${amp.toFixed(3)};
@@ -1392,11 +1598,11 @@ export class AlpineWorld {
       metalness: 0.0,
       side: THREE.DoubleSide,
     });
-    this.applyWindShader(mat, 'grass-wind-v1', 0.18, 1.6);
+    this.applyWindShader(mat, 'grass-wind-cull-v2', 0.18, 1.6, true);
 
     const maxTufts = 12500;
     const mesh = new THREE.InstancedMesh(tuftGeo, mat, maxTufts);
-    mesh.receiveShadow = true;
+    mesh.receiveShadow = false;
     mesh.castShadow = false;
 
     let placed = 0;
@@ -1426,7 +1632,9 @@ export class AlpineWorld {
       mesh.setColorAt(placed, c);
       placed++;
     }
-    mesh.count = placed;
+    this.grassMaxCount = placed;
+    mesh.count = Math.floor(placed * 0.72);
+    this.grassMesh = mesh;
     this.group.add(mesh);
   }
 
@@ -1467,10 +1675,12 @@ export class AlpineWorld {
     const geo = new THREE.SphereGeometry(0.14, 7, 5);
     geo.translate(0, 0.34, 0);
     const mat = new THREE.MeshStandardMaterial({ roughness: 0.76 });
-    this.applyWindShader(mat, 'flower-wind-v1', 0.14, 2.2);
+    this.applyWindShader(mat, 'flower-wind-cull-v2', 0.14, 2.2, true);
 
     const count = 480;
     const mesh = new THREE.InstancedMesh(geo, mat, count);
+    mesh.receiveShadow = false;
+    mesh.castShadow = false;
     const palette = [0xfdfcf5, 0xffdf54, 0x5ca8ff, 0xf799c0];
     const c = new THREE.Color();
 
@@ -1494,7 +1704,9 @@ export class AlpineWorld {
       mesh.setColorAt(placed, c);
       placed++;
     }
-    mesh.count = placed;
+    this.flowerMaxCount = placed;
+    mesh.count = Math.floor(placed * 0.8);
+    this.flowerMesh = mesh;
     this.group.add(mesh);
   }
 
@@ -1726,79 +1938,86 @@ export class AlpineWorld {
     return { innerMat, outerMat, canvas, ctx, tex, light: outerLight };
   }
 
-  private createResourceVisual(node: ResourceNode): ResourceVisual {
-    const g = new THREE.Group();
-    if (node.type === 'GRAIN') {
-      const mat = new THREE.MeshStandardMaterial({
+  private getResourceAsset(type: ResourceType): { geo: THREE.BufferGeometry; mat: THREE.MeshStandardMaterial } {
+    const cached = this.resourceGeoCache.get(type);
+    if (cached) return cached;
+    let geo: THREE.BufferGeometry;
+    let mat: THREE.MeshStandardMaterial;
+    if (type === 'GRAIN') {
+      const parts: THREE.BufferGeometry[] = [];
+      for (let i = 0; i < 5; i++) {
+        const sheaf = new THREE.ConeGeometry(0.15, 1.15, 5);
+        const a = (i / 5) * Math.PI * 2;
+        sheaf.rotateZ(-Math.cos(a) * 0.22);
+        sheaf.rotateX(Math.sin(a) * 0.22);
+        sheaf.translate(Math.cos(a) * 0.2, 0.52, Math.sin(a) * 0.2);
+        parts.push(sheaf);
+      }
+      const band = new THREE.TorusGeometry(0.25, 0.045, 5, 10);
+      band.rotateX(Math.PI / 2);
+      band.translate(0, 0.42, 0);
+      parts.push(band);
+      geo = mergeNormalized(parts);
+      mat = new THREE.MeshStandardMaterial({
         color: 0xf2c138,
         roughness: 0.65,
         emissive: 0x3b2600,
         emissiveIntensity: 0.3,
       });
-      for (let i = 0; i < 5; i++) {
-        const sheaf = new THREE.Mesh(new THREE.ConeGeometry(0.15, 1.15, 6), mat);
-        const a = (i / 5) * Math.PI * 2;
-        sheaf.position.set(Math.cos(a) * 0.2, 0.52, Math.sin(a) * 0.2);
-        sheaf.rotation.z = -Math.cos(a) * 0.22;
-        sheaf.rotation.x = Math.sin(a) * 0.22;
-        sheaf.castShadow = true;
-        g.add(sheaf);
-      }
-      const band = new THREE.Mesh(
-        new THREE.TorusGeometry(0.25, 0.045, 6, 14),
-        new THREE.MeshStandardMaterial({ color: 0x9b5a22 }),
-      );
-      band.rotation.x = Math.PI / 2;
-      band.position.y = 0.42;
-      g.add(band);
-    } else if (node.type === 'WOOD') {
-      const logMat = new THREE.MeshStandardMaterial({
-        map: this.timberPBR.map,
-        bumpMap: this.timberPBR.bumpMap,
-        bumpScale: 0.14,
-        roughness: 0.88,
-      });
+    } else if (type === 'WOOD') {
+      const parts: THREE.BufferGeometry[] = [];
       const offsets: Array<[number, number, number]> = [
         [-0.22, 0.18, 0],
         [0.22, 0.18, 0],
         [0, 0.44, 0],
       ];
       for (const [ox, oy, oz] of offsets) {
-        const log = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 1.35, 8), logMat);
-        log.rotation.z = Math.PI / 2;
-        log.position.set(ox * 0.2, oy, oz + ox);
-        log.castShadow = true;
-        g.add(log);
+        const log = new THREE.CylinderGeometry(0.18, 0.18, 1.35, 7);
+        log.rotateZ(Math.PI / 2);
+        log.translate(ox * 0.2, oy, oz + ox);
+        parts.push(log);
       }
-    } else if (node.type === 'STONE') {
-      const rockMat = new THREE.MeshStandardMaterial({
+      geo = mergeNormalized(parts);
+      mat = new THREE.MeshStandardMaterial({
+        map: this.timberPBR.map,
+        bumpMap: this.timberPBR.bumpMap,
+        bumpScale: 0.14,
+        roughness: 0.88,
+      });
+    } else if (type === 'STONE') {
+      geo = new THREE.IcosahedronGeometry(0.58, 1);
+      geo.scale(1.2, 0.82, 1.0);
+      geo.translate(0, 0.4, 0);
+      mat = new THREE.MeshStandardMaterial({
         map: this.granitePBR.map,
         bumpMap: this.granitePBR.bumpMap,
         bumpScale: 0.2,
         roughness: 0.65,
         metalness: 0.35,
       });
-      const main = new THREE.Mesh(new THREE.IcosahedronGeometry(0.58, 2), rockMat);
-      main.position.y = 0.4;
-      main.scale.set(1.2, 0.82, 1.0);
-      main.castShadow = true;
-      g.add(main);
     } else {
-      const goldMat = new THREE.MeshStandardMaterial({
+      geo = new THREE.OctahedronGeometry(0.42, 0);
+      geo.scale(0.85, 1.25, 0.85);
+      geo.translate(0, 0.85, 0);
+      mat = new THREE.MeshStandardMaterial({
         color: 0xffd747,
         emissive: 0xaa6c00,
         emissiveIntensity: 0.65,
         roughness: 0.22,
         metalness: 0.78,
       });
-      const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.42, 0), goldMat);
-      gem.position.y = 0.85;
-      gem.scale.set(0.85, 1.25, 0.85);
-      gem.castShadow = true;
-      g.add(gem);
     }
+    const entry = { geo, mat };
+    this.resourceGeoCache.set(type, entry);
+    return entry;
+  }
 
-    // No giant neon ground rings! Just delicate organic bobbing/shimmer on the collectible itself.
+  private createResourceVisual(node: ResourceNode): ResourceVisual {
+    const g = new THREE.Group();
+    const asset = this.getResourceAsset(node.type);
+    const mesh = new THREE.Mesh(asset.geo, asset.mat);
+    mesh.castShadow = node.type === 'GOLD_SEED' || node.type === 'STONE';
+    g.add(mesh);
     g.position.set(node.x, node.y, node.z);
     this.group.add(g);
     return { group: g, type: node.type, phase: node.bobPhase };
@@ -1836,10 +2055,7 @@ export class AlpineWorld {
     flame.position.set(2.5, 0.52, 1.4);
     g.add(flame);
 
-    const fireLight = new THREE.PointLight(0xffaa44, 2.4, 22, 1.4);
-    fireLight.position.set(2.5, 1.25, 1.4);
-    g.add(fireLight);
-    this.lanternLights.push(fireLight);
+    this.lanternSpots.push({ x: 2.5, y: 1.25, z: 1.4, parent: g });
 
     const pole = new THREE.Mesh(
       new THREE.CylinderGeometry(0.1, 0.12, 5.2, 8),
@@ -1887,7 +2103,7 @@ export class AlpineWorld {
     let spawned = 0;
     for (const p of this.particles) {
       if (p.life > 0) continue;
-      p.life = 0.55 + Math.random() * 0.45;
+      p.life = 0.42 + Math.random() * 0.35;
       p.maxLife = p.life;
       p.vx = (Math.random() - 0.5) * speed * 2;
       p.vy = 2.0 + Math.random() * speed;
@@ -1897,120 +2113,190 @@ export class AlpineWorld {
       const mat = p.mesh.material as THREE.MeshBasicMaterial;
       mat.color.setHex(colorHex);
       mat.opacity = 1;
-      p.mesh.scale.setScalar(0.8 + Math.random() * 0.8);
+      p.mesh.scale.setScalar(0.8 + Math.random() * 0.7);
       p.mesh.visible = true;
       spawned++;
       if (spawned >= count) break;
     }
   }
 
-  private updateDayNight(timeOfDay: number, elapsed: number, focusX: number, focusZ: number): void {
-    // 0.25 = dawn, 0.44 = crisp sunny day, 0.735 = sunset alpenglow, 0.94 = luminous moonlit night
+  public spawnFeatherBurst(x: number, y: number, z: number, colorHex = 0xfff0cc, count = 10): void {
+    let spawned = 0;
+    for (const f of this.feathers) {
+      if (f.life > 0) continue;
+      f.life = 0.75 + Math.random() * 0.45;
+      f.maxLife = f.life;
+      const a = Math.random() * Math.PI * 2;
+      const sp = 2.2 + Math.random() * 3.8;
+      f.vx = Math.cos(a) * sp;
+      f.vy = 2.4 + Math.random() * 3.4;
+      f.vz = Math.sin(a) * sp;
+      f.rx = (Math.random() - 0.5) * 14;
+      f.ry = (Math.random() - 0.5) * 14;
+      f.gravity = 2.8;
+      f.mesh.position.set(x, y, z);
+      f.mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+      const mat = f.mesh.material as THREE.MeshBasicMaterial;
+      mat.color.setHex(colorHex);
+      mat.opacity = 1;
+      f.mesh.scale.setScalar(0.9 + Math.random() * 0.7);
+      f.mesh.visible = true;
+      spawned++;
+      if (spawned >= count) break;
+    }
+  }
+
+  public spawnPickupFly(sx: number, sy: number, sz: number, colorHex: number): void {
+    for (const orb of this.pickupOrbs) {
+      if (orb.active) continue;
+      orb.active = true;
+      orb.sx = sx;
+      orb.sy = sy;
+      orb.sz = sz;
+      orb.age = 0;
+      orb.duration = 0.34;
+      orb.mesh.position.set(sx, sy, sz);
+      (orb.mesh.material as THREE.MeshBasicMaterial).color.setHex(colorHex);
+      orb.mesh.visible = true;
+      break;
+    }
+  }
+
+  private updateDayNight(timeOfDay: number, elapsed: number, focusX: number, focusZ: number, isStrat: boolean): void {
     const sunAngle = (timeOfDay - 0.25) * Math.PI * 2;
-    const elev = Math.sin(sunAngle); // -1..1
-    const sunDir = new THREE.Vector3(Math.cos(sunAngle) * 0.78, elev, -0.45).normalize();
+    const elev = Math.sin(sunAngle);
+    _sunDir.set(Math.cos(sunAngle) * 0.78, elev, -0.45).normalize();
 
     const dayFactor = THREE.MathUtils.clamp((elev + 0.05) / 0.44, 0, 1);
     const sunsetFactor = Math.exp(-Math.pow((elev - 0.05) / 0.17, 2));
-    // Stars & moon only fade in AFTER the sun drops below the horizon (keeps Sunset warm golden-rose!)
     const nightFactor = THREE.MathUtils.clamp((-elev - 0.01) / 0.2, 0, 1);
 
-    // Swap cached PMREM IBL environment map seamlessly
     const bucket: EnvBucket = nightFactor > 0.55 ? 'NIGHT' : sunsetFactor > 0.42 ? 'SUNSET' : 'DAY';
     this.updateEnvironmentMap(bucket);
 
-    // Update physical Sky uniforms
     const skyU = this.sky.material.uniforms;
-    skyU['sunPosition'].value.copy(sunDir).setY(Math.max(0.015, sunDir.y));
+    skyU['sunPosition'].value.copy(_sunDir).setY(Math.max(0.015, _sunDir.y));
     skyU['turbidity'].value = 2.4 + sunsetFactor * 6.5;
     skyU['rayleigh'].value = 2.15 + sunsetFactor * 1.95;
     this.sky.visible = nightFactor < 0.96;
 
-    // Fade in luminous Moonlit Night Dome smoothly
     this.nightSkyMat.uniforms.uAlpha.value = nightFactor;
     this.nightSkyMat.uniforms.uTime.value = elapsed;
 
-    // Clouds tint softly across Day -> Sunset -> Moonlit silver-blue
     this.cloudLayerMat.uniforms.uTime.value = elapsed;
-    const cloudCol = new THREE.Color(0xffffff)
-      .lerp(new THREE.Color(0xffbfa0), sunsetFactor * 0.65)
-      .lerp(new THREE.Color(0x526b99), nightFactor * 0.85);
-    const cloudShadow = new THREE.Color(0xc2d5eb)
-      .lerp(new THREE.Color(0x9a6d85), sunsetFactor * 0.65)
-      .lerp(new THREE.Color(0x27395c), nightFactor * 0.85);
-    this.cloudLayerMat.uniforms.uCloudColor.value.copy(cloudCol);
-    this.cloudLayerMat.uniforms.uShadowColor.value.copy(cloudShadow);
+    _tmpColorA.copy(_cloudDay).lerp(_cloudSunset, sunsetFactor * 0.65).lerp(_cloudNight, nightFactor * 0.85);
+    _tmpColorB.copy(_cloudShDay).lerp(_cloudShSunset, sunsetFactor * 0.65).lerp(_cloudShNight, nightFactor * 0.85);
+    this.cloudLayerMat.uniforms.uCloudColor.value.copy(_tmpColorA);
+    this.cloudLayerMat.uniforms.uShadowColor.value.copy(_tmpColorB);
     this.cloudLayerMat.uniforms.uOpacity.value = 0.72 - nightFactor * 0.34;
 
-    // Main directional light switches cleanly from golden sun to silvery-blue MOONLIGHT (#8fb2e8)!
-    const moonDir = new THREE.Vector3(-0.34, 0.56, -0.76).normalize();
-    const activeLightDir = sunDir.clone().lerp(moonDir, nightFactor).normalize();
-    if (activeLightDir.y < 0.25) activeLightDir.y = 0.25;
-    activeLightDir.normalize();
+    _activeLightDir.copy(_sunDir).lerp(_moonDir, nightFactor).normalize();
+    if (_activeLightDir.y < 0.25) _activeLightDir.y = 0.25;
+    _activeLightDir.normalize();
+
+    const targetD = isStrat ? 64 : 34;
+    if (Math.abs(targetD - this.currentShadowDist) > 1) {
+      this.currentShadowDist = targetD;
+      this.sunLight.shadow.camera.left = -targetD;
+      this.sunLight.shadow.camera.right = targetD;
+      this.sunLight.shadow.camera.top = targetD;
+      this.sunLight.shadow.camera.bottom = -targetD;
+      this.sunLight.shadow.camera.updateProjectionMatrix();
+    }
+    const mapSize = this.sunLight.shadow.mapSize.x || 1536;
+    const texel = (targetD * 2) / mapSize;
+    const snapX = Math.round(focusX / texel) * texel;
+    const snapZ = Math.round(focusZ / texel) * texel;
 
     this.sunLight.position.set(
-      focusX + activeLightDir.x * 84,
-      activeLightDir.y * 84,
-      focusZ + activeLightDir.z * 84,
+      snapX + _activeLightDir.x * 84,
+      _activeLightDir.y * 84,
+      snapZ + _activeLightDir.z * 84,
     );
-    this.sunLight.target.position.set(focusX, 2, focusZ);
+    this.sunLight.target.position.set(snapX, 2, snapZ);
     this.sunLight.target.updateMatrixWorld();
 
-    const sunDay = new THREE.Color(0xfff4d8);
-    const sunWarm = new THREE.Color(0xff9c54);
-    const moonCol = new THREE.Color(0x8fb2e8);
-    this.sunLight.color.copy(sunDay).lerp(sunWarm, sunsetFactor * 0.78).lerp(moonCol, nightFactor);
-    this.sunLight.intensity =
-      dayFactor * 2.45 * (1 - nightFactor) + sunsetFactor * 0.6 + nightFactor * 0.62;
+    this.sunLight.color.copy(_sunDay).lerp(_sunWarm, sunsetFactor * 0.78).lerp(_moonCol, nightFactor);
+    this.sunLight.intensity = dayFactor * 2.45 * (1 - nightFactor) + sunsetFactor * 0.6 + nightFactor * 0.62;
 
-    // Comfortable luminous moonlit HemisphereLight (#263b66 / #182433 at night!)
-    const hemiSky = new THREE.Color(0xc2e2ff)
-      .lerp(new THREE.Color(0xe69e80), sunsetFactor * 0.6)
-      .lerp(new THREE.Color(0x263b66), nightFactor);
-    const hemiGround = new THREE.Color(0x5c773e).lerp(new THREE.Color(0x182433), nightFactor);
-    this.hemiLight.color.copy(hemiSky);
-    this.hemiLight.groundColor.copy(hemiGround);
+    _tmpColorA.copy(_hemiSkyDay).lerp(_hemiSkySunset, sunsetFactor * 0.6).lerp(_hemiSkyNight, nightFactor);
+    _tmpColorB.copy(_hemiGndDay).lerp(_hemiGndNight, nightFactor);
+    this.hemiLight.color.copy(_tmpColorA);
+    this.hemiLight.groundColor.copy(_tmpColorB);
     this.hemiLight.intensity = 0.96 * (1 - nightFactor) + 0.56 * nightFactor;
 
-    // Aerial perspective fog matched to horizon mood
-    const fogDay = new THREE.Color(0xbfd9f2);
-    const fogSunset = new THREE.Color(0xeea173);
-    const fogNight = new THREE.Color(0x21365c);
-    this.fog.color.copy(fogDay).lerp(fogSunset, sunsetFactor * 0.78).lerp(fogNight, nightFactor);
+    this.fog.color.copy(_fogDay).lerp(_fogSunset, sunsetFactor * 0.78).lerp(_fogNight, nightFactor);
     this.fog.density = 0.0014 + nightFactor * 0.00055;
 
-    // Stream reflections & glints sync to sky/moon
-    this.waterMat.uniforms.uSkyReflect.value.copy(hemiSky);
+    this.waterMat.uniforms.uSkyReflect.value.copy(_tmpColorA);
     this.waterMat.uniforms.uLightColor.value.copy(this.sunLight.color);
 
-    // Warm rim-light on «Пошкон лайф» & flock
-    setChickenRimLighting(
-      new THREE.Color(0xffe7b8).lerp(new THREE.Color(0xffb470), sunsetFactor).lerp(moonCol, nightFactor),
-      0.42 + sunsetFactor * 0.18 - nightFactor * 0.08,
-    );
+    _tmpColorC.copy(_rimDay).lerp(_rimSunset, sunsetFactor).lerp(_moonCol, nightFactor);
+    setChickenRimLighting(_tmpColorC, 0.42 + sunsetFactor * 0.18 - nightFactor * 0.08);
 
-    // Warm glowing chalet windows & outdoor lanterns (#ffaa44) ramp up dramatically at dusk/night!
-    const lanternGlow = 0.55 + sunsetFactor * 1.4 + nightFactor * 3.8;
-    for (const pl of this.lanternLights) {
-      pl.intensity = lanternGlow;
-    }
-    for (const wm of this.windowMats) {
-      wm.emissiveIntensity = 0.25 + sunsetFactor * 0.85 + nightFactor * 1.75;
-    }
-    for (const bm of this.lanternBulbs) {
-      bm.color.setHex(nightFactor > 0.3 ? 0xffcf6e : 0xffe4ad);
+    // Pooled 4-Lantern lighting: zero fragment overhead during daytime, warm glow on 4 nearest at dusk/night!
+    const lanternGlow = sunsetFactor * 1.6 + nightFactor * 4.2;
+    const lightsOn = lanternGlow > 0.12 && this.lanternSpots.length > 0;
+    if (!lightsOn) {
+      for (const pl of this.lanternPool) {
+        pl.visible = false;
+        pl.intensity = 0;
+      }
+    } else {
+      const n = this.lanternPool.length;
+      const bestDist = [Infinity, Infinity, Infinity, Infinity];
+      const bestIdx = [-1, -1, -1, -1];
+      for (let i = 0; i < this.lanternSpots.length; i++) {
+        const sp = this.lanternSpots[i];
+        _lanternWorldPos.set(sp.x, sp.y, sp.z);
+        sp.parent.localToWorld(_lanternWorldPos);
+        const dx = _lanternWorldPos.x - focusX;
+        const dz = _lanternWorldPos.z - focusZ;
+        const d2 = dx * dx + dz * dz;
+        for (let slot = 0; slot < n; slot++) {
+          if (d2 < bestDist[slot]) {
+            for (let k = n - 1; k > slot; k--) {
+              bestDist[k] = bestDist[k - 1];
+              bestIdx[k] = bestIdx[k - 1];
+            }
+            bestDist[slot] = d2;
+            bestIdx[slot] = i;
+            break;
+          }
+        }
+      }
+      for (let slot = 0; slot < n; slot++) {
+        const pl = this.lanternPool[slot];
+        const idx = bestIdx[slot];
+        if (idx === -1) {
+          pl.visible = false;
+          continue;
+        }
+        const sp = this.lanternSpots[idx];
+        _lanternWorldPos.set(sp.x, sp.y, sp.z);
+        sp.parent.localToWorld(_lanternWorldPos);
+        pl.position.copy(_lanternWorldPos);
+        pl.intensity = lanternGlow;
+        pl.visible = true;
+      }
     }
 
-    // Drifting golden fireflies fade in softly across dusk & night
+    const winEm = 0.25 + sunsetFactor * 0.85 + nightFactor * 1.75;
+    for (const wm of this.windowMats) wm.emissiveIntensity = winEm;
+    const bulbHex = nightFactor > 0.3 ? 0xffcf6e : 0xffe4ad;
+    for (const bm of this.lanternBulbs) bm.color.setHex(bulbHex);
+
     this.firefliesMat.uniforms.uTime.value = elapsed;
     this.firefliesMat.uniforms.uOpacity.value = Math.max(nightFactor, sunsetFactor * 0.55) * 0.95;
   }
 
   public update(state: WorldState, dt: number, focusX: number, focusZ: number, inMenuPanorama = false): void {
     const t = state.elapsed;
+    const isStrat = state.cameraMode === 'STRATEGIST';
     this.windTimeUniform.value = t;
+    this.grassFocusUniform.value.set(focusX, focusZ);
     this.waterMat.uniforms.uTime.value = t;
-    this.updateDayNight(state.timeOfDay, t, focusX, focusZ);
+    this.updateDayNight(state.timeOfDay, t, focusX, focusZ, isStrat);
 
     // Hatching eggshell animation (hidden during live Start Menu / Lobby Alps panorama!)
     if (inMenuPanorama) {
@@ -2053,14 +2339,38 @@ export class AlpineWorld {
     }
 
     // Clan zone rings: invisible in Action mode (zero clutter!), clean thin rings in Strategist view
-    const isStrat = state.cameraMode === 'STRATEGIST';
     this.clanRings.forEach((ring, idx) => {
-      const ids: ClanId[] = ['ALPINE_SUN', 'MATTERHORN_CREST', 'BROOK_VALLEY', 'PINE_RIDGE'];
-      const clan = state.clans[ids[idx]];
+      const clan = state.clans[CLAN_ID_ORDER[idx]];
       const mat = ring.material as THREE.MeshBasicMaterial;
       mat.color.setHex(clan?.capturedBy === 'ALPINE_SUN' ? 0x34d399 : clan?.colorHex ?? 0xf5b942);
       mat.opacity = isStrat ? 0.42 : 0.0;
     });
+
+    // Alpine Event visuals (Hawk shadow sweeping valley, or Golden Harvest / Veteran zone beacon)
+    const ev = state.phase === 'PLAYING' ? state.worldEvent : null;
+    if (ev && ev.type === 'HAWK_SHADOW') {
+      const hy = getTerrainHeight(ev.x, ev.z) + 0.35;
+      this.hawkShadowMesh.visible = true;
+      this.hawkShadowMesh.position.set(ev.x, hy, ev.z);
+      this.hawkShadowMesh.scale.setScalar(1.0 + Math.sin(t * 5) * 0.06);
+      this.eventZoneRing.visible = false;
+      this.eventZoneBeam.visible = false;
+    } else if (ev) {
+      const ey = getTerrainHeight(ev.x, ev.z);
+      const col = ev.type === 'GOLDEN_HARVEST' ? 0xffd24a : 0x60a5fa;
+      this.hawkShadowMesh.visible = false;
+      this.eventZoneRing.visible = true;
+      this.eventZoneRing.position.set(ev.x, ey + 0.22, ev.z);
+      (this.eventZoneRing.material as THREE.MeshBasicMaterial).color.setHex(col);
+      this.eventZoneRing.scale.setScalar((ev.radius / 9.0) * (1 + Math.sin(t * 3.5) * 0.05));
+      this.eventZoneBeam.visible = true;
+      this.eventZoneBeam.position.set(ev.x, ey + 13, ev.z);
+      (this.eventZoneBeam.material as THREE.MeshBasicMaterial).color.setHex(col);
+    } else {
+      this.hawkShadowMesh.visible = false;
+      this.eventZoneRing.visible = false;
+      this.eventZoneBeam.visible = false;
+    }
 
     // Render 3D Fortifications & Buildings for ALL 4 clans and player camp!
     this.syncClanBuildings(state);
@@ -2079,8 +2389,10 @@ export class AlpineWorld {
       pMat.opacity = 0.0;
     }
 
-    // Sync resource nodes (gentle floating shimmer on gold seeds, subtle pulse on grain)
+    // Sync resource nodes (including dynamically spawned Alpine Event nodes)
+    const activeIds = new Set<string>();
     for (const node of state.resources) {
+      activeIds.add(node.id);
       let rv = this.resourceVisuals.get(node.id);
       if (!rv) {
         rv = this.createResourceVisual(node);
@@ -2089,11 +2401,17 @@ export class AlpineWorld {
       rv.group.visible = !node.harvested;
       if (!node.harvested) {
         if (rv.type === 'GOLD_SEED') {
-          rv.group.children[0].position.y = 0.92 + Math.sin(t * 3 + rv.phase) * 0.18;
+          rv.group.children[0].position.y = Math.sin(t * 3 + rv.phase) * 0.16;
           rv.group.children[0].rotation.y = t * 1.8;
         } else if (rv.type === 'GRAIN') {
           rv.group.rotation.y = Math.sin(t * 1.2 + rv.phase) * 0.08;
         }
+      }
+    }
+    for (const [id, rv] of this.resourceVisuals.entries()) {
+      if (!activeIds.has(id)) {
+        this.group.remove(rv.group);
+        this.resourceVisuals.delete(id);
       }
     }
 
@@ -2145,10 +2463,57 @@ export class AlpineWorld {
       p.mesh.position.z += p.vz * dt;
       (p.mesh.material as THREE.MeshBasicMaterial).opacity = p.life / p.maxLife;
     }
+
+    // Update fluttering 3D feathers
+    for (const f of this.feathers) {
+      if (f.life <= 0) continue;
+      f.life -= dt;
+      if (f.life <= 0) {
+        f.mesh.visible = false;
+        continue;
+      }
+      f.vy -= f.gravity * dt;
+      f.vx *= Math.max(0, 1 - dt * 2.2);
+      f.vz *= Math.max(0, 1 - dt * 2.2);
+      f.mesh.position.x += (f.vx + Math.sin(t * 8 + f.rx) * 0.6) * dt;
+      f.mesh.position.y += f.vy * dt;
+      f.mesh.position.z += f.vz * dt;
+      f.mesh.rotation.x += f.rx * dt;
+      f.mesh.rotation.y += f.ry * dt;
+      (f.mesh.material as THREE.MeshBasicMaterial).opacity = f.life / f.maxLife;
+    }
+
+    // Update flying pickup orbs arcing into the local player chicken
+    const localPlayer = state.chickens.find((c) => c.id === state.localPlayerId) ?? state.chickens[0];
+    if (localPlayer) {
+      for (const orb of this.pickupOrbs) {
+        if (!orb.active) continue;
+        orb.age += dt;
+        const u = Math.min(1, orb.age / orb.duration);
+        if (u >= 1) {
+          orb.active = false;
+          orb.mesh.visible = false;
+          continue;
+        }
+        const arc = Math.sin(u * Math.PI) * 1.9;
+        orb.mesh.position.set(
+          orb.sx + (localPlayer.x - orb.sx) * u,
+          orb.sy + (localPlayer.y + 1.1 - orb.sy) * u + arc,
+          orb.sz + (localPlayer.z - orb.sz) * u,
+        );
+        orb.mesh.rotation.y += dt * 10;
+        orb.mesh.scale.setScalar(1.1 - u * 0.65);
+      }
+    }
   }
 
   /** Build & sync 3D fortifications, forge, roost, granary, watchtower & trade post for all 4 clans. */
   private syncClanBuildings(state: WorldState): void {
+    let sig = `${state.camps.length}`;
+    for (let i = 0; i < state.camps.length; i++) sig += `|${state.camps[i].id}:${state.camps[i].buildings.length}`;
+    for (let i = 1; i < CLAN_ID_ORDER.length; i++) sig += `|${state.clans[CLAN_ID_ORDER[i]].buildings.length}`;
+    if (sig === this.lastStructureSig) return;
+    this.lastStructureSig = sig;
     const placeSet = (ownerId: string, bx: number, bz: number, buildings: BuildingType[], colorHex: number): void => {
       const by = getTerrainHeight(bx, bz);
       for (const b of buildings) {
@@ -2250,10 +2615,7 @@ export class AlpineWorld {
           anvil.position.set(1.85, 0.32, 0.3);
           anvil.castShadow = true;
           g.add(anvil);
-          const fLight = new THREE.PointLight(0xff8c2b, 2.0, 16, 1.5);
-          fLight.position.set(0, 1.8, 0.8);
-          g.add(fLight);
-          this.lanternLights.push(fLight);
+          this.lanternSpots.push({ x: 0, y: 1.8, z: 0.8, parent: g });
         } else if (b === 'TRADE_POST') {
           g.position.set(bx + 1.8, by, bz + 6.4);
           const stall = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.1, 1.6), timberMat);

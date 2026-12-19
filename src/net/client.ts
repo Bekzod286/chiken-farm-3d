@@ -20,9 +20,17 @@ export interface NetCallbacks {
   onChat: (msg: ChatMessage) => void;
   onOffer: (offer: PvpOffer) => void;
   onOfferResolved: (offerId: string, accepted: boolean, summary: string) => void;
+  onPong?: (rttMs: number) => void;
   onError: (message: string) => void;
   onClose: () => void;
 }
+
+const STAGE_SPEED_MUL = {
+  CHICK: 1.0,
+  JUVENILE: 1.06,
+  LEADER: 1.12,
+  EMPEROR: 1.18,
+} as const;
 
 function lerpAngle(a: number, b: number, t: number): number {
   let d = b - a;
@@ -95,6 +103,9 @@ export class NetworkClient {
           case 'OFFER_RESOLVED':
             this.cb.onOfferResolved(msg.offerId, msg.accepted, msg.summary);
             break;
+          case 'PONG':
+            this.cb.onPong?.(Math.max(0, Math.round(performance.now() - msg.ts)));
+            break;
           case 'ERROR':
             this.cb.onError(msg.message);
             break;
@@ -152,6 +163,10 @@ export class NetworkClient {
     this.send({ type: 'CHAT', text });
   }
 
+  public sendPing(): void {
+    this.send({ type: 'PING', ts: performance.now() });
+  }
+
   public disconnect(): void {
     this.ws?.close();
     this.ws = null;
@@ -177,6 +192,7 @@ export class NetworkClient {
     state.victory = snap.victory;
     state.toasts = snap.toasts;
     state.events = snap.events;
+    state.worldEvent = snap.worldEvent;
 
     // Mirror local clan's meta onto top-level convenience fields used by HUD
     const myMeta = snap.clanMeta[snap.localClanId];
@@ -189,8 +205,14 @@ export class NetworkClient {
       state.unlockedArmorTier = myMeta.unlockedArmorTier;
     }
 
-    // Resource harvest states
+    // Reconcile dynamic Alpine Event resource nodes cleanly
     const hSet = new Set(snap.harvestedIds);
+    const baseResources = state.resources.filter((r) => !r.id.startsWith('ev-'));
+    if (snap.extraResources && snap.extraResources.length > 0) {
+      state.resources = baseResources.concat(snap.extraResources);
+    } else {
+      state.resources = baseResources;
+    }
     for (const r of state.resources) {
       r.harvested = hSet.has(r.id);
     }
@@ -260,16 +282,30 @@ export class NetworkClient {
       wz /= wLen;
     }
 
+    const stageMul = STAGE_SPEED_MUL[p.growthStage];
     const sprinting = moving && input.dashHeld && p.stamina > 3;
-    const speed = sprinting ? 15.8 : 9.2;
-    p.stamina = sprinting ? Math.max(0, p.stamina - dt * 22) : Math.min(p.maxStamina, p.stamina + dt * 18);
-    if (sprinting) p.dashTimer = 0.16;
+    const speed = (sprinting ? 16.4 : 9.6) * stageMul;
+    if (canMove && input.dashBurstPressed && p.stamina >= 10 && p.dashTimer <= 0.04) {
+      const dx = moving ? wx : -Math.sin(input.cameraYaw);
+      const dz = moving ? wz : -Math.cos(input.cameraYaw);
+      p.vx = dx * (speed + 11.5);
+      p.vz = dz * (speed + 11.5);
+      p.dashTimer = 0.28;
+      p.stamina = Math.max(0, p.stamina - 12);
+      p.animState = 'DASH';
+    } else if (sprinting) {
+      p.stamina = Math.max(0, p.stamina - dt * 22);
+      p.dashTimer = Math.max(p.dashTimer, 0.14);
+    } else {
+      p.stamina = Math.min(p.maxStamina, p.stamina + dt * 20);
+    }
 
-    p.vx += (wx * speed - p.vx) * Math.min(1, 14 * dt);
-    p.vz += (wz * speed - p.vz) * Math.min(1, 14 * dt);
+    const moveDamp = 1 - Math.exp(-(moving ? 28 : 24) * dt);
+    p.vx += (wx * speed - p.vx) * moveDamp;
+    p.vz += (wz * speed - p.vz) * moveDamp;
 
-    if (canMove && input.jumpPressed && p.grounded) {
-      p.vy = 7.4;
+    if (canMove && input.jumpPressed) {
+      p.vy = 7.9;
       p.grounded = false;
     }
 
@@ -280,7 +316,7 @@ export class NetworkClient {
     p.vz = res.vz;
 
     const gy = getWalkableHeight(p.x, p.z);
-    p.vy -= 21 * dt;
+    p.vy -= 22.5 * dt;
     p.y += p.vy * dt;
     if (p.y <= gy) {
       p.y = gy;
@@ -289,7 +325,7 @@ export class NetworkClient {
     }
 
     const hSp = Math.hypot(p.vx, p.vz);
-    if (moving && hSp > 0.3) p.yaw = lerpAngle(p.yaw, Math.atan2(-wx, -wz), Math.min(1, dt * 12));
+    if (moving && hSp > 0.25) p.yaw = lerpAngle(p.yaw, Math.atan2(-wx, -wz), 1 - Math.exp(-22 * dt));
 
     if (p.submitTimer > 0) p.animState = 'SUBMIT';
     else if (p.actionTimer > 0 && (p.animState === 'ATTACK' || p.animState === 'PECK')) {

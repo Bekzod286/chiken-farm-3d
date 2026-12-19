@@ -18,7 +18,7 @@ export class IntroVideoOverlay {
     this.backdrop.className = 'intro-video-backdrop hidden';
     this.backdrop.innerHTML = `
       <div class="intro-video-stage">
-        <video class="intro-video-el" playsinline preload="auto" disablepictureinpicture controlslist="nodownload noplaybackrate nofullscreen"></video>
+        <video class="intro-video-el" playsinline preload="none" disablepictureinpicture controlslist="nodownload noplaybackrate nofullscreen"></video>
       </div>
       <div class="intro-unmute-prompt hidden">🔊 Нажмите на экран, чтобы включить звук</div>
     `;
@@ -74,6 +74,7 @@ export class IntroVideoOverlay {
     if (this.primed || this.active) return;
     this.primed = true;
     try {
+      this.video.load();
       this.video.muted = true;
       const p = this.video.play();
       if (p && typeof p.then === 'function') {

@@ -25,7 +25,14 @@ export class CameraController {
   private readonly currentLook = new THREE.Vector3(0, 3.2, 16);
   private readonly targetPos = new THREE.Vector3();
   private readonly targetLook = new THREE.Vector3();
+  private readonly shadowFocus = { x: 0, z: 0 };
+  private shakeIntensity = 0;
+  private shakeTime = 0;
   private wasHatching = true;
+
+  public addShake(amount: number): void {
+    this.shakeIntensity = Math.min(0.95, Math.max(this.shakeIntensity, amount));
+  }
 
   constructor(aspect: number) {
     this.camera = new THREE.PerspectiveCamera(54, aspect, 0.2, 650);
@@ -119,9 +126,13 @@ export class CameraController {
 
   public getShadowFocus(player: ChickenEntity): { x: number; z: number } {
     if (this.mode === 'STRATEGIST') {
-      return { x: this.stratFocusX, z: this.stratFocusZ };
+      this.shadowFocus.x = this.stratFocusX;
+      this.shadowFocus.z = this.stratFocusZ;
+    } else {
+      this.shadowFocus.x = player.x;
+      this.shadowFocus.z = player.z;
     }
-    return { x: player.x, z: player.z };
+    return this.shadowFocus;
   }
 
   public update(state: WorldState, player: ChickenEntity, dt: number, isMenuPanorama = false): void {
@@ -194,10 +205,21 @@ export class CameraController {
       this.targetLook.set(this.stratFocusX, groundY + 1.0, this.stratFocusZ);
     }
 
-    const smooth = this.mode === 'STRATEGIST' ? 5.2 : 6.8;
-    this.currentPos.lerp(this.targetPos, Math.min(1, dt * smooth));
-    this.currentLook.lerp(this.targetLook, Math.min(1, dt * smooth));
+    const smooth = this.mode === 'STRATEGIST' ? 11.5 : 13.8;
+    const damp = 1 - Math.exp(-smooth * dt);
+    this.currentPos.lerp(this.targetPos, damp);
+    this.currentLook.lerp(this.targetLook, damp);
     this.camera.position.copy(this.currentPos);
+
+    if (this.shakeIntensity > 0.005) {
+      this.shakeTime += dt * 42;
+      this.camera.position.x += Math.sin(this.shakeTime * 1.7) * this.shakeIntensity * 0.45;
+      this.camera.position.y += Math.cos(this.shakeTime * 2.3) * this.shakeIntensity * 0.35;
+      this.shakeIntensity *= Math.exp(-15 * dt);
+    } else {
+      this.shakeIntensity = 0;
+    }
+
     this.camera.lookAt(this.currentLook);
   }
 }

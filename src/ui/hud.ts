@@ -24,6 +24,7 @@ export interface HudCallbacks {
   onHatchTap: () => void;
   onToggleCamera: () => void;
   onCycleTime: () => void;
+  onCycleQuality?: () => void;
   onToggleMute: () => void;
   onToggleHelp: () => void;
   onToggleBase: () => void;
@@ -75,7 +76,10 @@ export class GameHUD {
   private readonly resFlock: HTMLElement;
 
   private readonly camBtn: HTMLButtonElement;
+  private readonly qualityBtn: HTMLButtonElement;
   private readonly muteBtn: HTMLButtonElement;
+  private readonly eventBanner: HTMLElement;
+  private lastEventSig = '';
   private readonly orderBtns: NodeListOf<HTMLButtonElement>;
 
   private readonly worldPrompt: HTMLElement;
@@ -218,10 +222,14 @@ export class GameHUD {
             <button class="hud-btn" id="btn-base">[B] База</button>
             <button class="hud-btn" id="btn-diplo">[T] Кланы</button>
             <button class="hud-btn" id="btn-time">[N] День/Ночь</button>
+            <button class="hud-btn" id="btn-quality">⚙ Авто</button>
             <button class="hud-btn" id="btn-mute">[M] Звук</button>
             <button class="hud-btn" id="btn-help">[H]</button>
           </div>
         </div>
+
+        <!-- Dynamic Alpine Event Banner -->
+        <div class="event-banner hidden" id="event-banner"></div>
 
         <!-- World-Projected 3D Prompt -->
         <div class="world-prompt hidden" id="world-prompt">
@@ -377,7 +385,9 @@ export class GameHUD {
     this.resFlock = root.querySelector('#res-flock')!;
 
     this.camBtn = root.querySelector('#btn-cam')!;
+    this.qualityBtn = root.querySelector('#btn-quality')!;
     this.muteBtn = root.querySelector('#btn-mute')!;
+    this.eventBanner = root.querySelector('#event-banner')!;
     this.orderBtns = root.querySelectorAll('.order-btn');
 
     this.worldPrompt = root.querySelector('#world-prompt')!;
@@ -430,6 +440,7 @@ export class GameHUD {
     root.querySelector('#btn-base')!.addEventListener('click', callbacks.onToggleBase);
     root.querySelector('#btn-diplo')!.addEventListener('click', callbacks.onToggleDiplo);
     root.querySelector('#btn-time')!.addEventListener('click', callbacks.onCycleTime);
+    this.qualityBtn.addEventListener('click', () => callbacks.onCycleQuality?.());
     this.muteBtn.addEventListener('click', callbacks.onToggleMute);
     root.querySelector('#btn-help')!.addEventListener('click', callbacks.onToggleHelp);
     root.querySelector('#btn-close-help')!.addEventListener('click', callbacks.onToggleHelp);
@@ -542,6 +553,10 @@ export class GameHUD {
   public setMuted(muted: boolean): void {
     this.muteBtn.textContent = muted ? '[M] Тихо' : '[M] Звук';
     this.muteBtn.classList.toggle('active', muted);
+  }
+
+  public setQualityLabel(label: string): void {
+    this.qualityBtn.textContent = `⚙ ${label}`;
   }
 
   private renderBaseModal(state: WorldState): void {
@@ -799,8 +814,24 @@ export class GameHUD {
 
     const player = state.chickens.find((c) => c.id === state.localPlayerId) ?? state.chickens[0];
     this.heroNameEl.textContent = player.name;
-    const stageNames = { CHICK: 'Цыплёнок', JUVENILE: 'Подросток', LEADER: 'Вожак' };
+    const stageNames = { CHICK: 'Цыплёнок', JUVENILE: 'Подросток', LEADER: 'Вожак', EMPEROR: '👑 Император' };
     this.stageBadge.textContent = stageNames[player.growthStage];
+
+    // Active Alpine World Event Banner (dirty-checked!)
+    const ev = state.worldEvent;
+    if (ev) {
+      const rem = Math.max(0, Math.ceil(ev.remaining));
+      const eSig = `${ev.id}:${rem}`;
+      if (eSig !== this.lastEventSig) {
+        this.lastEventSig = eSig;
+        const icon = ev.type === 'GOLDEN_HARVEST' ? '🌾' : ev.type === 'HAWK_SHADOW' ? '🦅' : '🛡';
+        this.eventBanner.className = `event-banner event-${ev.type}`;
+        this.eventBanner.innerHTML = `<span>${icon}</span><div><b>${ev.title}</b> · <span style="opacity:0.88">${ev.subtitle}</span></div><span class="event-banner-timer">${rem}с</span>`;
+      }
+    } else if (this.lastEventSig !== '') {
+      this.lastEventSig = '';
+      this.eventBanner.className = 'event-banner hidden';
+    }
 
     this.mpBadgeEl.classList.toggle('hidden', !state.isMultiplayer);
     if (state.isMultiplayer) {

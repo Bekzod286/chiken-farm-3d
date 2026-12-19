@@ -16,7 +16,7 @@ export const PROTAGONIST_NAME = 'Пошкон лайф';
 
 export type GamePhase = 'HATCHING' | 'PLAYING';
 export type CameraMode = 'ACTION' | 'STRATEGIST';
-export type GrowthStage = 'CHICK' | 'JUVENILE' | 'LEADER';
+export type GrowthStage = 'CHICK' | 'JUVENILE' | 'LEADER' | 'EMPEROR';
 export type ChickenRole = 'PLAYER' | 'ALLY' | 'WILD' | 'BULLY' | 'CLAN_UNIT' | 'COURIER';
 export type FlockOrder = 'FOLLOW' | 'GATHER' | 'GUARD' | 'ATTACK';
 export type FlockRole = 'GATHERER' | 'FIGHTER' | 'GUARD' | 'COURIER';
@@ -214,6 +214,24 @@ export interface VictoryProgress {
   citadelLevel: number; // need >= 3
 }
 
+export type AlpineEventType = 'GOLDEN_HARVEST' | 'HAWK_SHADOW' | 'VETERAN_WANDERER';
+
+export interface AlpineEventState {
+  id: number;
+  type: AlpineEventType;
+  title: string;
+  subtitle: string;
+  x: number;
+  z: number;
+  radius: number;
+  remaining: number;
+  duration: number;
+  startX?: number;
+  startZ?: number;
+  endX?: number;
+  endZ?: number;
+}
+
 export type SimEventType =
   | 'EGG_CRACK'
   | 'HATCH_COMPLETE'
@@ -221,6 +239,7 @@ export type SimEventType =
   | 'ATTACK'
   | 'HIT'
   | 'DASH'
+  | 'DODGE'
   | 'JUMP'
   | 'RECRUIT'
   | 'EVOLVE'
@@ -233,6 +252,8 @@ export type SimEventType =
   | 'FORGE'
   | 'TRADE'
   | 'DESERTION'
+  | 'EVENT_START'
+  | 'HAWK_SCREECH'
   | 'VICTORY';
 
 export interface SimEvent {
@@ -242,6 +263,8 @@ export interface SimEvent {
   z: number;
   resourceType?: ResourceType;
   text?: string;
+  value?: number;
+  accent?: 'gold' | 'red' | 'green' | 'blue';
 }
 
 export interface ToastMessage {
@@ -285,6 +308,7 @@ export interface InputSnapshot {
   cameraYaw: number;
   cameraMode: CameraMode;
   dashHeld: boolean;
+  dashBurstPressed?: boolean;
   jumpPressed: boolean;
   interactPressed: boolean;
   attackPressed: boolean;
@@ -333,6 +357,9 @@ export interface WorldState {
   nextToastId: number;
   nextEntityId: number;
   footstepTimer: number;
+  worldEvent: AlpineEventState | null;
+  nextWorldEventTimer: number;
+  lastWorldEventIndex: number;
 }
 
 export const BUILDING_COSTS: Record<BuildingType, { label: string; desc: string; grain: number; wood: number; stone: number; goldSeeds: number; req?: BuildingType }> = {
@@ -739,6 +766,9 @@ export function createInitialWorldState(): WorldState {
     nextToastId: 1,
     nextEntityId: 100,
     footstepTimer: 0,
+    worldEvent: null,
+    nextWorldEventTimer: 32,
+    lastWorldEventIndex: -1,
   };
 }
 

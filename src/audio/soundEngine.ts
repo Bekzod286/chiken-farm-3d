@@ -9,6 +9,8 @@ export class SoundEngine {
   private windGain: GainNode | null = null;
   public muted = false;
   private externalDuck = false;
+  private pickupCombo = 0;
+  private lastPickupAt = 0;
 
   private updateMasterGain(): void {
     if (this.masterGain && this.ctx) {
@@ -115,17 +117,44 @@ export class SoundEngine {
         this.playTone(523.25, 523.25, 0.22, 'triangle', 0.26, 0.1);
         this.playTone(659.25, 783.99, 0.45, 'sine', 0.28, 0.22);
         break;
-      case 'PICKUP':
-        this.playTone(580, 920, 0.12, 'sine', 0.2);
+      case 'PICKUP': {
+        const now = performance.now();
+        if (now - this.lastPickupAt < 3500) {
+          this.pickupCombo = Math.min(4, this.pickupCombo + 1);
+        } else {
+          this.pickupCombo = 0;
+        }
+        this.lastPickupAt = now;
+        const ratios = [1.0, 1.12, 1.26, 1.41, 1.58];
+        const r = ratios[this.pickupCombo];
+        this.playTone(540 * r, 860 * r, 0.13, 'sine', 0.22);
         if (ev.resourceType === 'GOLD_SEED') {
-          this.playTone(784, 1175, 0.35, 'triangle', 0.26, 0.08);
+          this.playTone(760 * r, 1180 * r, 0.34, 'triangle', 0.26, 0.06);
         }
         break;
+      }
       case 'ATTACK':
-        this.playTone(320, 140, 0.11, 'sawtooth', 0.18);
+        this.playTone(360, 150, 0.09, 'sawtooth', 0.19);
         break;
       case 'HIT':
-        this.playTone(170, 62, 0.16, 'triangle', 0.32);
+        this.playTone(210, 58, 0.14, 'triangle', 0.34);
+        this.playTone(620, 140, 0.07, 'square', 0.12, 0.01);
+        break;
+      case 'DASH':
+        this.playTone(260, 520, 0.11, 'sine', 0.15);
+        break;
+      case 'DODGE':
+        this.playTone(580, 980, 0.14, 'triangle', 0.22, 0);
+        this.playTone(880, 1320, 0.18, 'sine', 0.2, 0.07);
+        break;
+      case 'EVENT_START':
+        this.playTone(220, 220, 0.55, 'sawtooth', 0.1, 0);
+        this.playTone(293.66, 293.66, 0.6, 'triangle', 0.16, 0.12);
+        this.playTone(392.0, 440.0, 0.78, 'sine', 0.24, 0.26);
+        break;
+      case 'HAWK_SCREECH':
+        this.playTone(2400, 1120, 0.48, 'sawtooth', 0.16, 0);
+        this.playTone(1980, 860, 0.42, 'triangle', 0.14, 0.06);
         break;
       case 'JUMP':
         this.playTone(290, 560, 0.14, 'sine', 0.16);

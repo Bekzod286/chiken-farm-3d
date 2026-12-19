@@ -2,6 +2,7 @@
 // Zero Three.js dependencies.
 
 import type {
+  AlpineEventState,
   CampEntity,
   ChickenEntity,
   ClanId,
@@ -10,6 +11,7 @@ import type {
   FlockOrder,
   InputSnapshot,
   Inventory,
+  ResourceNode,
   ResourceType,
   SimAction,
   SimEvent,
@@ -74,6 +76,8 @@ export interface NetWorldSnapshot {
   humanClans: ClanId[];
   chickens: ChickenEntity[];
   harvestedIds: string[];
+  extraResources?: ResourceNode[];
+  worldEvent: AlpineEventState | null;
   camps: CampEntity[];
   clans: Record<ClanId, ClanState>;
   clanMeta: Record<ClanId, NetClanMeta>;
@@ -92,7 +96,8 @@ export type ClientMessage =
   | { type: 'INPUT'; input: InputSnapshot }
   | { type: 'ACTION'; action: SimAction }
   | { type: 'RESPOND_OFFER'; offerId: string; accept: boolean }
-  | { type: 'CHAT'; text: string };
+  | { type: 'CHAT'; text: string }
+  | { type: 'PING'; ts: number };
 
 export type ServerMessage =
   | { type: 'WELCOME'; playerId: string }
@@ -102,4 +107,5 @@ export type ServerMessage =
   | { type: 'CHAT_BROADCAST'; message: ChatMessage }
   | { type: 'OFFER_RECEIVED'; offer: PvpOffer }
   | { type: 'OFFER_RESOLVED'; offerId: string; accepted: boolean; summary: string }
+  | { type: 'PONG'; ts: number }
   | { type: 'ERROR'; message: string };

@@ -19,6 +19,14 @@ import {
   getWalkableHeight,
   resolveMovementWithSlide,
 } from '../world/terrain';
+import { stepAlpineEvents } from './alpineEvents';
+
+const STAGE_SPEED_MUL: Record<ChickenEntity['growthStage'], number> = {
+  CHICK: 1.0,
+  JUVENILE: 1.06,
+  LEADER: 1.12,
+  EMPEROR: 1.18,
+};
 
 function angleDiff(from: number, to: number): number {
   let d = to - from;
@@ -62,7 +70,7 @@ function pushToast(
 
 function getWeaponDmg(tier: 0 | 1 | 2 | 3, growth: ChickenEntity['growthStage']): number {
   const base = tier === 0 ? 24 : WEAPON_TIERS[tier].dmg;
-  return base + (growth === 'LEADER' ? 12 : growth === 'JUVENILE' ? 5 : 0);
+  return base + (growth === 'EMPEROR' ? 20 : growth === 'LEADER' ? 12 : growth === 'JUVENILE' ? 5 : 0);
 }
 
 function getArmorReduce(tier: 0 | 1 | 2 | 3): number {
@@ -500,16 +508,32 @@ export function stepMultiplayerTick(
     const moving = wLen > 0.05;
     if (moving) { wx /= wLen; wz /= wLen; }
 
+    const stageMul = STAGE_SPEED_MUL[p.growthStage];
     const sprinting = moving && input.dashHeld && p.stamina > 3;
-    const speed = sprinting ? 15.8 : 9.2;
-    p.stamina = sprinting ? Math.max(0, p.stamina - dt * 22) : Math.min(p.maxStamina, p.stamina + dt * 18);
-    if (sprinting) p.dashTimer = 0.16;
+    const speed = (sprinting ? 16.4 : 9.6) * stageMul;
 
-    p.vx += (wx * speed - p.vx) * Math.min(1, 14 * dt);
-    p.vz += (wz * speed - p.vz) * Math.min(1, 14 * dt);
+    if (canMove && input.dashBurstPressed && p.stamina >= 10 && p.dashTimer <= 0.04) {
+      const dx = moving ? wx : -Math.sin(input.cameraYaw);
+      const dz = moving ? wz : -Math.cos(input.cameraYaw);
+      p.vx = dx * (speed + 11.5);
+      p.vz = dz * (speed + 11.5);
+      p.dashTimer = 0.28;
+      p.stamina = Math.max(0, p.stamina - 12);
+      p.animState = 'DASH';
+      state.events.push({ type: 'DASH', x: p.x, y: p.y + 0.4, z: p.z });
+    } else if (sprinting) {
+      p.stamina = Math.max(0, p.stamina - dt * 22);
+      p.dashTimer = Math.max(p.dashTimer, 0.14);
+    } else {
+      p.stamina = Math.min(p.maxStamina, p.stamina + dt * 20);
+    }
+
+    const moveDamp = 1 - Math.exp(-(moving ? 28 : 24) * dt);
+    p.vx += (wx * speed - p.vx) * moveDamp;
+    p.vz += (wz * speed - p.vz) * moveDamp;
 
     if (canMove && input.jumpPressed && p.grounded) {
-      p.vy = 7.4;
+      p.vy = 7.9;
       p.grounded = false;
     }
 
@@ -517,28 +541,49 @@ export function stepMultiplayerTick(
     p.x = res.x; p.z = res.z; p.vx = res.vx; p.vz = res.vz;
 
     const gy = getWalkableHeight(p.x, p.z);
-    p.vy -= 21 * dt;
+    p.vy -= 22.5 * dt;
     p.y += p.vy * dt;
     if (p.y <= gy) { p.y = gy; p.vy = 0; p.grounded = true; }
 
     const hSp = Math.hypot(p.vx, p.vz);
-    if (moving && hSp > 0.3) p.yaw = lerpAngle(p.yaw, Math.atan2(-wx, -wz), dt * 12);
+    if (moving && hSp > 0.25) p.yaw = lerpAngle(p.yaw, Math.atan2(-wx, -wz), 1 - Math.exp(-22 * dt));
 
     if (input.attackPressed && p.attackCooldown <= 0) {
-      p.attackCooldown = 0.44;
-      p.actionTimer = 0.3;
+      p.attackCooldown = 0.36;
+      p.actionTimer = 0.26;
       p.animState = 'ATTACK';
+      p.vx += -Math.sin(p.yaw) * 8.0;
+      p.vz += -Math.cos(p.yaw) * 8.0;
       const dmg = getWeaponDmg(p.weaponTier, p.growthStage);
       for (const c of state.chickens) {
         if (c.id === p.id || c.clanId === cid || c.role === 'COURIER') continue;
         const dist = Math.hypot(c.x - p.x, c.z - p.z);
-        if (dist < 4.7) {
-          c.hp = Math.max(12, c.hp - dmg * (1 - getArmorReduce(c.armorTier)));
+        if (dist < 4.9) {
+          const reduced = Math.round(dmg * (1 - getArmorReduce(c.armorTier)));
+          c.hp = Math.max(12, c.hp - reduced);
           c.hitFlashTimer = 0.24;
-          state.events.push({ type: 'HIT', x: c.x, y: c.y + 1, z: c.z });
+          state.events.push({ type: 'HIT', x: c.x, y: c.y + 1.4, z: c.z, value: reduced, text: `-${reduced}`, accent: 'red' });
           break;
         }
       }
+    }
+
+    // Multiplayer evolution: JUVENILE -> LEADER -> EMPEROR
+    if (p.growthStage === 'JUVENILE' && meta.authority >= 45) {
+      p.growthStage = 'LEADER';
+      p.maxHp = 180;
+      p.hp = 180;
+      p.maxStamina = 140;
+      p.stamina = 140;
+      state.events.push({ type: 'EVOLVE', x: p.x, y: p.y + 1.2, z: p.z, text: 'ВОЖАК!', accent: 'gold' });
+    } else if (p.growthStage === 'LEADER' && meta.authority >= 70) {
+      p.growthStage = 'EMPEROR';
+      p.maxHp = 230;
+      p.hp = 230;
+      p.maxStamina = 175;
+      p.stamina = 175;
+      meta.maxFlockSize += 2;
+      state.events.push({ type: 'EVOLVE', x: p.x, y: p.y + 1.4, z: p.z, text: 'ИМПЕРАТОР!', accent: 'gold' });
     }
 
     if (input.interactPressed) {
@@ -661,4 +706,7 @@ export function stepMultiplayerTick(
   if (removeIds.length > 0) {
     state.chickens = state.chickens.filter((c) => !removeIds.includes(c.id));
   }
+
+  // Synchronized Alpine World Events in Multiplayer!
+  stepAlpineEvents(state, dt);
 }

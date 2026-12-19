@@ -183,6 +183,8 @@ function buildSnapshotFor(state: WorldState, viewerClan: ClanId): NetWorldSnapsh
     humanClans: [...state.humanClans],
     chickens: compactChickens,
     harvestedIds: state.resources.filter((r) => r.harvested).map((r) => r.id),
+    extraResources: state.resources.filter((r) => r.id.startsWith('ev-')),
+    worldEvent: state.worldEvent,
     camps: state.camps,
     clans: clansView,
     clanMeta: state.clanMeta,
@@ -234,6 +236,7 @@ function startRoomSimulation(room: Room): void {
 
     for (const inp of room.inputs.values()) {
       inp.jumpPressed = false;
+      inp.dashBurstPressed = false;
       inp.interactPressed = false;
       inp.attackPressed = false;
       inp.buildCampPressed = false;
@@ -544,6 +547,7 @@ wss.on('connection', (ws) => {
       room.inputs.set(client.clanId, {
         ...next,
         jumpPressed: prev.jumpPressed || next.jumpPressed,
+        dashBurstPressed: !!prev.dashBurstPressed || !!next.dashBurstPressed,
         interactPressed: prev.interactPressed || next.interactPressed,
         attackPressed: prev.attackPressed || next.attackPressed,
         buildCampPressed: prev.buildCampPressed || next.buildCampPressed,
@@ -552,6 +556,11 @@ wss.on('connection', (ws) => {
         cycleTimeOfDayPressed: prev.cycleTimeOfDayPressed || next.cycleTimeOfDayPressed,
         orderPressed: next.orderPressed ?? prev.orderPressed,
       });
+      return;
+    }
+
+    if (msg.type === 'PING') {
+      send(ws, { type: 'PONG', ts: msg.ts });
       return;
     }
 

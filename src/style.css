@@ -1086,3 +1086,89 @@ body {
   pointer-events: none;
   animation: introUnmutePulse 1.3s ease-in-out infinite;
 }
+
+/* F3 PERFORMANCE OVERLAY */
+.perf-overlay {
+  position: fixed;
+  left: 14px;
+  bottom: 58px;
+  z-index: 50;
+  background: rgba(8, 14, 22, 0.86);
+  border: 1px solid rgba(134, 239, 172, 0.45);
+  border-radius: 10px;
+  padding: 8px 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.45;
+  color: #d1fae5;
+  pointer-events: none;
+  min-width: 196px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+/* ALPINE EVENT BANNER */
+.event-banner {
+  position: fixed;
+  top: 112px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 22;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 15px;
+  border-radius: 12px;
+  background: rgba(16, 26, 38, 0.9);
+  border: 1.5px solid var(--gold);
+  color: #fff6dc;
+  font-size: 12px;
+  max-width: min(560px, 88vw);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42);
+  pointer-events: none;
+}
+
+.event-banner.event-HAWK_SHADOW {
+  border-color: #f87171;
+  background: rgba(42, 14, 18, 0.92);
+}
+
+.event-banner.event-VETERAN_WANDERER {
+  border-color: #60a5fa;
+  background: rgba(14, 26, 46, 0.92);
+}
+
+.event-banner-timer {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-weight: 800;
+  color: var(--gold);
+  background: rgba(255, 255, 255, 0.1);
+  padding: 2px 7px;
+  border-radius: 6px;
+}
+
+/* POOLED FLOATING COMBAT / PICKUP POPUPS */
+.float-pop-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 19;
+}
+
+.float-pop {
+  position: fixed;
+  top: 0;
+  left: 0;
+  font-weight: 900;
+  font-size: 15px;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.85);
+  white-space: nowrap;
+  will-change: transform, opacity;
+  opacity: 0;
+  color: #ffe26a;
+}
+
+.float-pop.pop-red { color: #ff6b6b; font-size: 17px; }
+.float-pop.pop-green { color: #4ade80; }
+.float-pop.pop-blue { color: #7dd3fc; }
+.float-pop.pop-gold { color: #ffd43b; font-size: 16px; }

@@ -25,7 +25,7 @@ viewport.style.visibility = 'hidden';
 const hudRoot = document.getElementById('hud-root')!;
 
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.35));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -67,27 +67,97 @@ function getLocalChicken() {
   return state.chickens.find((c) => c.id === state.localPlayerId) ?? getPlayer(state);
 }
 
-// Input state (edge triggers OR-accumulated between 20 Hz MP sends!)
+// Input state + Input Buffering (140ms) + Coyote Time (130ms) + Dash Dodge Burst
 const keys = new Set<string>();
 let jumpQueued = false;
+let jumpBufferTimer = 0;
+let dashBurstQueued = false;
+let dashBufferTimer = 0;
+let coyoteTimer = 0;
 let interactQueued = false;
 let attackQueued = false;
+let attackBufferTimer = 0;
 let buildCampQueued = false;
 let submitQueued = false;
 let bribeQueued = false;
 let skipHatchQueued = false;
 let cycleTimeQueued = false;
 let orderQueued: FlockOrder | null = null;
+let hitstopTimer = 0;
+let pingTimer = 0;
 let isDragging = false;
 let dragMoved = false;
 let lastMouseX = 0;
 let lastMouseY = 0;
+
+// Quality preset management (AUTO / PERFORMANCE / HIGH)
+type QualityMode = 'AUTO' | 'PERFORMANCE' | 'HIGH';
+let qualityMode: QualityMode = 'AUTO';
+let currentAppliedPreset: 'PERFORMANCE' | 'BALANCED' | 'HIGH' = 'BALANCED';
+let lowFpsAccum = 0;
+
+function setQualityMode(mode: QualityMode): void {
+  qualityMode = mode;
+  lowFpsAccum = 0;
+  if (mode === 'PERFORMANCE') {
+    currentAppliedPreset = 'PERFORMANCE';
+    hud.setQualityLabel('Быстро');
+  } else if (mode === 'HIGH') {
+    currentAppliedPreset = 'HIGH';
+    hud.setQualityLabel('Высоко');
+  } else {
+    currentAppliedPreset = 'BALANCED';
+    hud.setQualityLabel('Авто');
+  }
+  world.applyQualityPreset(currentAppliedPreset, renderer);
+  perfInfo.preset = mode === 'AUTO' ? `AUTO(${currentAppliedPreset})` : mode;
+}
+
+// Pooled floating 3D-projected combat/pickup popups (zero DOM creation in loop!)
+const popLayer = document.createElement('div');
+popLayer.className = 'float-pop-layer';
+document.body.appendChild(popLayer);
+interface FloatPop {
+  el: HTMLDivElement;
+  x: number;
+  y: number;
+  z: number;
+  vy: number;
+  age: number;
+  maxAge: number;
+  active: boolean;
+}
+const floatPops: FloatPop[] = [];
+for (let i = 0; i < 14; i++) {
+  const el = document.createElement('div');
+  el.className = 'float-pop';
+  popLayer.appendChild(el);
+  floatPops.push({ el, x: 0, y: 0, z: 0, vy: 1.5, age: 0, maxAge: 0.9, active: false });
+}
+function spawnFloatPop(x: number, y: number, z: number, text: string, accent: 'gold' | 'red' | 'green' | 'blue' = 'gold'): void {
+  for (let i = 0; i < floatPops.length; i++) {
+    const p = floatPops[i];
+    if (p.active) continue;
+    p.active = true;
+    p.x = x;
+    p.y = y;
+    p.z = z;
+    p.vy = 1.9;
+    p.age = 0;
+    p.maxAge = 0.95;
+    p.el.textContent = text;
+    p.el.className = `float-pop pop-${accent}`;
+    p.el.style.opacity = '1';
+    break;
+  }
+}
 
 // MP accumulated edges sent immediately on action/direction change or steady 20 Hz
 let mpSendTimer = 0;
 let lastMpMoveSig = '';
 let mpEdges = {
   jumpPressed: false,
+  dashBurstPressed: false,
   interactPressed: false,
   attackPressed: false,
   buildCampPressed: false,
@@ -104,6 +174,11 @@ const hud = new GameHUD(hudRoot, {
   onHatchTap: () => { audio.unlock(); jumpQueued = true; },
   onToggleCamera: () => { audio.unlock(); camCtrl.toggleMode(getLocalChicken()); },
   onCycleTime: () => { audio.unlock(); cycleTimeQueued = true; },
+  onCycleQuality: () => {
+    audio.unlock();
+    const next: QualityMode = qualityMode === 'AUTO' ? 'PERFORMANCE' : qualityMode === 'PERFORMANCE' ? 'HIGH' : 'AUTO';
+    setQualityMode(next);
+  },
   onToggleMute: () => { audio.unlock(); hud.setMuted(audio.toggleMute()); },
   onToggleHelp: () => { audio.unlock(); hud.setHelpOpen(!hud.helpOpen); },
   onToggleBase: () => {
@@ -183,6 +258,9 @@ const net = new NetworkClient({
   onOfferResolved: (offerId) => {
     state.pendingOffers = state.pendingOffers.filter((o) => o.id !== offerId);
   },
+  onPong: (rttMs) => {
+    perfInfo.rttMs = rttMs;
+  },
   onError: (msg) => {
     lobby.showError(msg);
   },
@@ -243,7 +321,34 @@ function isTyping(): boolean {
   return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
 }
 
+// Toggleable F3 performance overlay
+const perfOverlay = document.createElement('div');
+perfOverlay.className = 'perf-overlay hidden';
+document.body.appendChild(perfOverlay);
+let perfOpen = false;
+let perfAccumMs = 0;
+let perfFrames = 0;
+let perfUpdateTimer = 0;
+let avgFrameMs = 16.6;
+const perfInfo = {
+  fps: 60,
+  frameTimeMs: 16.6,
+  calls: 0,
+  triangles: 0,
+  geometries: 0,
+  textures: 0,
+  preset: 'BALANCED',
+  rttMs: 0,
+};
+(window as unknown as { __PERF__: typeof perfInfo }).__PERF__ = perfInfo;
+
 window.addEventListener('keydown', (e) => {
+  if (e.code === 'F3') {
+    e.preventDefault();
+    perfOpen = !perfOpen;
+    perfOverlay.classList.toggle('hidden', !perfOpen);
+    return;
+  }
   if (introVideo.active) {
     e.preventDefault();
     e.stopPropagation();
@@ -265,9 +370,10 @@ window.addEventListener('keydown', (e) => {
   keys.add(code);
 
   if (!e.repeat) {
-    if (code === 'Space') jumpQueued = true;
+    if (code === 'Space') { jumpQueued = true; jumpBufferTimer = 0.14; }
+    else if (code === 'ShiftLeft' || code === 'ShiftRight') { dashBurstQueued = true; dashBufferTimer = 0.12; }
     else if (code === 'KeyE') interactQueued = true;
-    else if (code === 'KeyF') attackQueued = true;
+    else if (code === 'KeyF') { attackQueued = true; attackBufferTimer = 0.14; }
     else if (code === 'KeyC') submitQueued = true;
     else if (code === 'KeyG') bribeQueued = true;
     else if (code === 'Digit1') orderQueued = 'FOLLOW';
@@ -334,6 +440,7 @@ window.addEventListener('pointerup', (e) => {
     !hud.anyModalOpen()
   ) {
     attackQueued = true;
+    attackBufferTimer = 0.14;
   }
   isDragging = false;
 });
@@ -356,6 +463,7 @@ window.addEventListener('resize', () => {
 });
 
 const projVec = new THREE.Vector3();
+const promptScreen = { visible: false, x: 0, y: 0 };
 
 function computeLocalPromptMP(): void {
   const player = getLocalChicken();
@@ -389,13 +497,51 @@ let fpsLastTime = performance.now();
 let lastTime = performance.now();
 function frame(now: number): void {
   requestAnimationFrame(frame);
-  const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+  const rawDtMs = now - lastTime;
+  const dt = Math.min(0.05, Math.max(0.001, rawDtMs / 1000));
   lastTime = now;
   fpsFrames++;
+  perfFrames++;
+  perfAccumMs += rawDtMs;
+  perfUpdateTimer += dt;
   if (now - fpsLastTime >= 1000) {
     (window as unknown as { __FPS__: number }).__FPS__ = fpsFrames;
     fpsFrames = 0;
     fpsLastTime = now;
+  }
+  if (perfUpdateTimer >= 0.25) {
+    avgFrameMs = perfFrames > 0 ? perfAccumMs / perfFrames : 16.6;
+    perfInfo.fps = Math.round(1000 / Math.max(1, avgFrameMs));
+    perfInfo.frameTimeMs = Math.round(avgFrameMs * 10) / 10;
+    perfInfo.calls = renderer.info.render.calls;
+    perfInfo.triangles = renderer.info.render.triangles;
+    perfInfo.geometries = renderer.info.memory.geometries;
+    perfInfo.textures = renderer.info.memory.textures;
+    perfFrames = 0;
+    perfAccumMs = 0;
+    perfUpdateTimer = 0;
+    if (perfOpen) {
+      perfOverlay.innerHTML =
+        `FPS: <b>${perfInfo.fps}</b> (${perfInfo.frameTimeMs} ms)<br>` +
+        `Draw Calls: <b>${perfInfo.calls}</b><br>` +
+        `Triangles: <b>${perfInfo.triangles.toLocaleString()}</b><br>` +
+        `Geoms/Tex: <b>${perfInfo.geometries} / ${perfInfo.textures}</b><br>` +
+        `Preset: <b>${perfInfo.preset}</b>${state.isMultiplayer ? `<br>Ping RTT: <b>${perfInfo.rttMs} ms</b>` : ''}`;
+    }
+    // AUTO quality scaler: drop gracefully if sustained FPS < 42
+    if (qualityMode === 'AUTO' && lobby.mode === 'GAME' && state.phase === 'PLAYING' && currentAppliedPreset !== 'PERFORMANCE') {
+      if (perfInfo.fps < 42) {
+        lowFpsAccum += 0.25;
+        if (lowFpsAccum >= 3.0) {
+          currentAppliedPreset = 'PERFORMANCE';
+          world.applyQualityPreset('PERFORMANCE', renderer);
+          perfInfo.preset = 'AUTO(PERFORMANCE)';
+          lowFpsAccum = 0;
+        }
+      } else {
+        lowFpsAccum = Math.max(0, lowFpsAccum - 0.5);
+      }
+    }
   }
 
   // Start Menu & Lobby: keep the 3D world completely hidden until match starts
@@ -418,15 +564,42 @@ function frame(now: number): void {
     camCtrl.panStrategist(moveForward, moveRight, dt);
   }
 
+  // Micro-hitstop freeze frame for juicy combat impact (singleplayer only)
+  if (!state.isMultiplayer && hitstopTimer > 0) {
+    hitstopTimer -= dt;
+    renderer.render(scene, camCtrl.camera);
+    return;
+  }
+
+  // Track Coyote Time & Input Buffers (130-140ms) for crisp game feel!
+  const localMe = getLocalChicken();
+  if (localMe.grounded) coyoteTimer = 0.13;
+  else coyoteTimer = Math.max(0, coyoteTimer - dt);
+
+  jumpBufferTimer = Math.max(0, jumpBufferTimer - dt);
+  attackBufferTimer = Math.max(0, attackBufferTimer - dt);
+  dashBufferTimer = Math.max(0, dashBufferTimer - dt);
+
+  const jumpTriggered = (jumpQueued || (state.phase === 'PLAYING' && jumpBufferTimer > 0)) && coyoteTimer > 0 && !modalOpen;
+  if (jumpTriggered && state.phase === 'PLAYING') {
+    jumpBufferTimer = 0;
+    coyoteTimer = 0;
+  }
+  const attackTriggered = (attackQueued || attackBufferTimer > 0) && localMe.attackCooldown <= 0 && !modalOpen;
+  if (attackTriggered) attackBufferTimer = 0;
+  const dashBurstTriggered = (dashBurstQueued || dashBufferTimer > 0) && localMe.dashTimer <= 0.04 && localMe.stamina >= 10 && !modalOpen;
+  if (dashBurstTriggered) dashBufferTimer = 0;
+
   const input: InputSnapshot = {
     moveForward: modalOpen ? 0 : moveForward,
     moveRight: modalOpen ? 0 : moveRight,
     cameraYaw: camCtrl.actionYaw,
     cameraMode: camCtrl.mode,
     dashHeld: keys.has('ShiftLeft') || keys.has('ShiftRight'),
-    jumpPressed: jumpQueued && !modalOpen,
+    dashBurstPressed: dashBurstTriggered,
+    jumpPressed: (state.phase === 'HATCHING' ? jumpQueued && !modalOpen : jumpTriggered),
     interactPressed: interactQueued && !modalOpen,
-    attackPressed: attackQueued && !modalOpen,
+    attackPressed: attackTriggered,
     buildCampPressed: buildCampQueued,
     submitPressed: submitQueued && !modalOpen,
     bribePressed: bribeQueued && !modalOpen,
@@ -436,6 +609,7 @@ function frame(now: number): void {
   };
 
   jumpQueued = false;
+  dashBurstQueued = false;
   interactQueued = false;
   attackQueued = false;
   buildCampQueued = false;
@@ -446,11 +620,19 @@ function frame(now: number): void {
   orderQueued = null;
 
   if (state.isMultiplayer) {
+    // Periodic RTT Ping (every 2s)
+    pingTimer += dt;
+    if (pingTimer >= 2.0) {
+      pingTimer = 0;
+      net.sendPing();
+    }
+
     // Instant local client prediction for 0ms movement feel
     net.predictLocalPlayer(state, input, dt);
 
     // Accumulate edge triggers & dispatch immediately on edge/direction change or steady 20 Hz
     mpEdges.jumpPressed ||= input.jumpPressed;
+    mpEdges.dashBurstPressed ||= !!input.dashBurstPressed;
     mpEdges.interactPressed ||= input.interactPressed;
     mpEdges.attackPressed ||= input.attackPressed;
     mpEdges.buildCampPressed ||= input.buildCampPressed;
@@ -461,6 +643,7 @@ function frame(now: number): void {
 
     const hasEdge =
       mpEdges.jumpPressed ||
+      mpEdges.dashBurstPressed ||
       mpEdges.interactPressed ||
       mpEdges.attackPressed ||
       mpEdges.buildCampPressed ||
@@ -477,6 +660,7 @@ function frame(now: number): void {
       net.sendInput({ ...input, ...mpEdges });
       mpEdges = {
         jumpPressed: false,
+        dashBurstPressed: false,
         interactPressed: false,
         attackPressed: false,
         buildCampPressed: false,
@@ -498,13 +682,33 @@ function frame(now: number): void {
   for (const ev of state.events) {
     audio.handleEvent(ev);
     if (ev.type === 'PICKUP' || ev.type === 'FEED') {
-      world.spawnBurst(ev.x, ev.y, ev.z, 0xf5c842, 12, 4.2);
-    } else if (ev.type === 'HIT' || ev.type === 'DESERTION') {
+      const col = ev.resourceType === 'GOLD_SEED' ? 0xffd747 : ev.resourceType === 'WOOD' ? 0xb5834a : ev.resourceType === 'STONE' ? 0xb4bec9 : 0xf5c842;
+      world.spawnBurst(ev.x, ev.y, ev.z, col, 10, 4.2);
+      if (ev.type === 'PICKUP') {
+        world.spawnPickupFly(ev.x, ev.y + 0.3, ev.z, col);
+        const icon = ev.resourceType === 'GOLD_SEED' ? '✨' : ev.resourceType === 'WOOD' ? '🪵' : ev.resourceType === 'STONE' ? '🪨' : '🌾';
+        spawnFloatPop(ev.x, ev.y + 0.8, ev.z, `+${icon}`, ev.resourceType === 'GOLD_SEED' ? 'gold' : 'green');
+      }
+    } else if (ev.type === 'HIT') {
+      world.spawnBurst(ev.x, ev.y, ev.z, 0xff6b5b, 10, 5.2);
+      world.spawnFeatherBurst(ev.x, ev.y, ev.z, ev.accent === 'gold' ? 0xffdf78 : 0xfff0cc, ev.accent === 'gold' ? 14 : 9);
+      camCtrl.addShake(ev.accent === 'gold' ? 0.55 : 0.3);
+      if (!state.isMultiplayer && ev.value) hitstopTimer = ev.accent === 'gold' ? 0.042 : 0.026;
+      if (ev.text) spawnFloatPop(ev.x, ev.y + 0.5, ev.z, ev.text, ev.accent ?? 'red');
+    } else if (ev.type === 'DESERTION') {
       world.spawnBurst(ev.x, ev.y, ev.z, 0xff6b5b, 12, 5.2);
+      world.spawnFeatherBurst(ev.x, ev.y, ev.z, 0xe8e0d0, 8);
+    } else if (ev.type === 'DASH') {
+      world.spawnFeatherBurst(ev.x, ev.y, ev.z, 0xfff6e0, 5);
+    } else if (ev.type === 'DODGE') {
+      spawnFloatPop(ev.x, ev.y, ev.z, ev.text ?? 'УКЛОНЕНИЕ!', 'blue');
+    } else if (ev.type === 'HAWK_SCREECH') {
+      camCtrl.addShake(0.42);
     } else if (ev.type === 'RECRUIT' || ev.type === 'TRADE') {
       world.spawnBurst(ev.x, ev.y, ev.z, 0xffe566, 16, 4.8);
     } else if (ev.type === 'EVOLVE' || ev.type === 'CAMP_FOUNDED' || ev.type === 'FORGE' || ev.type === 'VICTORY') {
       world.spawnBurst(ev.x, ev.y + 0.8, ev.z, 0xffdf59, 26, 6.2);
+      if (ev.text) spawnFloatPop(ev.x, ev.y + 2.0, ev.z, ev.text, 'gold');
     } else if (ev.type === 'HATCH_COMPLETE') {
       world.spawnBurst(ev.x, ev.y, ev.z, 0xfff0b8, 22, 6.0);
     }
@@ -526,7 +730,7 @@ function frame(now: number): void {
   camCtrl.update(state, player, dt, false);
   world.update(state, dt, shadowFocus.x, shadowFocus.z);
 
-  let promptScreen = { visible: false, x: 0, y: 0 };
+  promptScreen.visible = false;
   if (state.activePrompt && state.phase === 'PLAYING' && !modalOpen) {
     projVec.set(state.activePrompt.x, state.activePrompt.y, state.activePrompt.z);
     projVec.project(camCtrl.camera);
@@ -534,8 +738,35 @@ function frame(now: number): void {
       const sx = (projVec.x * 0.5 + 0.5) * window.innerWidth;
       const sy = (-projVec.y * 0.5 + 0.5) * window.innerHeight;
       if (sx > 60 && sx < window.innerWidth - 60 && sy > 50 && sy < window.innerHeight - 50) {
-        promptScreen = { visible: true, x: sx, y: sy };
+        promptScreen.visible = true;
+        promptScreen.x = sx;
+        promptScreen.y = sy;
       }
+    }
+  }
+
+  // Update pooled floating combat/pickup popups via GPU translate3d
+  for (let i = 0; i < floatPops.length; i++) {
+    const p = floatPops[i];
+    if (!p.active) continue;
+    p.age += dt;
+    if (p.age >= p.maxAge) {
+      p.active = false;
+      p.el.style.opacity = '0';
+      continue;
+    }
+    p.y += p.vy * dt;
+    p.vy *= Math.max(0, 1 - dt * 2.1);
+    projVec.set(p.x, p.y, p.z);
+    projVec.project(camCtrl.camera);
+    if (projVec.z >= -1 && projVec.z <= 1) {
+      const sx = (projVec.x * 0.5 + 0.5) * window.innerWidth;
+      const sy = (-projVec.y * 0.5 + 0.5) * window.innerHeight;
+      const fade = 1 - Math.pow(p.age / p.maxAge, 2);
+      p.el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -50%)`;
+      p.el.style.opacity = fade.toFixed(2);
+    } else {
+      p.el.style.opacity = '0';
     }
   }
 

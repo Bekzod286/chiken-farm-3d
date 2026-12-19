@@ -24,6 +24,14 @@ import {
   getWalkableHeight,
   resolveMovementWithSlide,
 } from '../world/terrain';
+import { stepAlpineEvents } from './alpineEvents';
+
+const STAGE_SPEED_MUL: Record<ChickenEntity['growthStage'], number> = {
+  CHICK: 1.0,
+  JUVENILE: 1.06,
+  LEADER: 1.12,
+  EMPEROR: 1.18,
+};
 
 function angleDiff(from: number, to: number): number {
   let d = to - from;
@@ -87,7 +95,7 @@ function addResource(inv: Inventory, type: ResourceType, amount: number): void {
 
 function getWeaponDamage(tier: 0 | 1 | 2 | 3, growth: ChickenEntity['growthStage']): number {
   const base = tier === 0 ? 24 : WEAPON_TIERS[tier].dmg;
-  const stageBonus = growth === 'LEADER' ? 12 : growth === 'JUVENILE' ? 5 : 0;
+  const stageBonus = growth === 'EMPEROR' ? 20 : growth === 'LEADER' ? 12 : growth === 'JUVENILE' ? 5 : 0;
   return base + stageBonus;
 }
 
@@ -814,20 +822,43 @@ function updatePlayer(state: WorldState, input: InputSnapshot, dt: number): void
     wishZ /= wishLen;
   }
 
+  const stageMul = STAGE_SPEED_MUL[player.growthStage];
   const sprinting = canMove && isMoving && input.dashHeld && player.stamina > 3;
-  const speed = sprinting ? 15.8 : 8.8;
-  if (sprinting) {
-    player.stamina = Math.max(0, player.stamina - dt * 24);
-    player.dashTimer = 0.16;
+  const speed = (sprinting ? 16.4 : 9.6) * stageMul;
+
+  // Crisp Shift Dodge Burst (rewards timing against enemy windup telegraphs!)
+  if (canMove && input.dashBurstPressed && player.stamina >= 10 && player.dashTimer <= 0.04) {
+    const dirX = isMoving ? wishX : -Math.sin(input.cameraYaw);
+    const dirZ = isMoving ? wishZ : -Math.cos(input.cameraYaw);
+    player.vx = dirX * (speed + 11.5);
+    player.vz = dirZ * (speed + 11.5);
+    player.dashTimer = 0.28;
+    player.stamina = Math.max(0, player.stamina - 12);
+    player.animState = 'DASH';
+    state.events.push({ type: 'DASH', x: player.x, y: player.y + 0.4, z: player.z });
+
+    const dodgedEnemy = state.chickens.some(
+      (c) => c.telegraphTimer > 0 && Math.hypot(c.x - player.x, c.z - player.z) < 7.0,
+    );
+    if (dodgedEnemy) {
+      player.stamina = Math.min(player.maxStamina, player.stamina + 16);
+      state.authority = Math.min(100, state.authority + 2);
+      state.events.push({ type: 'DODGE', x: player.x, y: player.y + 1.8, z: player.z, text: 'УКЛОНЕНИЕ!', accent: 'blue' });
+    }
+  } else if (sprinting) {
+    player.stamina = Math.max(0, player.stamina - dt * 22);
+    player.dashTimer = Math.max(player.dashTimer, 0.14);
   } else {
-    player.stamina = Math.min(player.maxStamina, player.stamina + dt * 18);
+    player.stamina = Math.min(player.maxStamina, player.stamina + dt * 20);
   }
 
-  player.vx += (wishX * speed - player.vx) * Math.min(1, (isMoving ? 14 : 12) * dt);
-  player.vz += (wishZ * speed - player.vz) * Math.min(1, (isMoving ? 14 : 12) * dt);
+  // Snappy exponential acceleration & crisp stop (reaches full speed in ~0.09s, zero ice skating!)
+  const moveDamp = 1 - Math.exp(-(isMoving ? 28 : 24) * dt);
+  player.vx += (wishX * speed - player.vx) * moveDamp;
+  player.vz += (wishZ * speed - player.vz) * moveDamp;
 
-  if (canMove && input.jumpPressed && player.grounded) {
-    player.vy = 7.4;
+  if (canMove && input.jumpPressed) {
+    player.vy = 7.9;
     player.grounded = false;
     state.events.push({ type: 'JUMP', x: player.x, y: player.y, z: player.z });
   }
@@ -840,7 +871,7 @@ function updatePlayer(state: WorldState, input: InputSnapshot, dt: number): void
   player.vz = resolved.vz;
 
   const groundY = getWalkableHeight(player.x, player.z);
-  player.vy -= 21 * dt;
+  player.vy -= 22.5 * dt;
   player.y += player.vy * dt;
   if (player.y <= groundY) {
     player.y = groundY;
@@ -849,8 +880,8 @@ function updatePlayer(state: WorldState, input: InputSnapshot, dt: number): void
   }
 
   const hSpeed = Math.hypot(player.vx, player.vz);
-  if (isMoving && hSpeed > 0.3) {
-    player.yaw = lerpAngle(player.yaw, Math.atan2(-wishX, -wishZ), dt * 11);
+  if (isMoving && hSpeed > 0.25) {
+    player.yaw = lerpAngle(player.yaw, Math.atan2(-wishX, -wishZ), 1 - Math.exp(-22 * dt));
   }
 
   if (player.grounded && hSpeed > 2.2) {
@@ -861,14 +892,14 @@ function updatePlayer(state: WorldState, input: InputSnapshot, dt: number): void
     }
   }
 
-  // Attack / Peck strike [F] or Left Click
+  // Snappy Attack / Peck strike [F] or Left Click
   if (input.attackPressed && player.attackCooldown <= 0) {
-    player.attackCooldown = 0.44;
-    player.actionTimer = 0.32;
+    player.attackCooldown = 0.36;
+    player.actionTimer = 0.26;
     player.animState = 'ATTACK';
-    player.stamina = Math.max(0, player.stamina - 8);
-    player.vx += -Math.sin(player.yaw) * 6.5;
-    player.vz += -Math.cos(player.yaw) * 6.5;
+    player.stamina = Math.max(0, player.stamina - 6);
+    player.vx += -Math.sin(player.yaw) * 8.0;
+    player.vz += -Math.cos(player.yaw) * 8.0;
     state.events.push({ type: 'ATTACK', x: player.x, y: player.y, z: player.z });
 
     const dmg = getWeaponDamage(player.weaponTier, player.growthStage);
@@ -879,14 +910,23 @@ function updatePlayer(state: WorldState, input: InputSnapshot, dt: number): void
       const dx = c.x - player.x;
       const dz = c.z - player.z;
       const dist = Math.hypot(dx, dz);
-      if (dist < 4.7) {
-        const reduced = dmg * (1 - getArmorReduction(c.armorTier));
+      if (dist < 4.9) {
+        const isCrit = Math.random() < 0.22;
+        const reduced = Math.round(dmg * (isCrit ? 1.45 : 1.0) * (1 - getArmorReduction(c.armorTier)));
         c.hp = Math.max(0, c.hp - reduced);
         c.hitFlashTimer = 0.24;
         const invD = dist > 0.01 ? 1 / dist : 1;
-        c.vx += dx * invD * 11;
-        c.vz += dz * invD * 11;
-        state.events.push({ type: 'HIT', x: c.x, y: c.y + 1.0, z: c.z });
+        c.vx += dx * invD * (isCrit ? 15 : 12);
+        c.vz += dz * invD * (isCrit ? 15 : 12);
+        state.events.push({
+          type: 'HIT',
+          x: c.x,
+          y: c.y + 1.4,
+          z: c.z,
+          value: reduced,
+          text: isCrit ? `КРИТ! -${reduced}` : `-${reduced}`,
+          accent: isCrit ? 'gold' : 'red',
+        });
 
         if (c.role === 'BULLY' || c.role === 'WILD') {
           if (c.hp <= c.maxHp * 0.35) {
@@ -1566,10 +1606,31 @@ export function stepSimulation(state: WorldState, input: InputSnapshot, rawDt: n
     }
   }
 
+  // 4th Stage Evolution: «Альпийский Император»!
+  const pRef = getPlayer(state);
+  if (pRef.growthStage === 'LEADER' && state.authority >= 65) {
+    const allyCount = state.chickens.filter((c) => c.role === 'ALLY').length;
+    const camp = getPlayerCamp(state);
+    if (allyCount >= 3 || (camp && camp.citadelLevel >= 2) || state.inventory.goldSeeds >= 40) {
+      pRef.growthStage = 'EMPEROR';
+      pRef.maxHp = 230;
+      pRef.hp = 230;
+      pRef.maxStamina = 175;
+      pRef.stamina = 175;
+      state.maxFlockSize += 2;
+      for (const c of state.chickens) {
+        if (c.role === 'ALLY') c.loyalty = Math.min(100, c.loyalty + 20);
+      }
+      state.events.push({ type: 'EVOLVE', x: pRef.x, y: pRef.y + 1.4, z: pRef.z, text: 'АЛЬПИЙСКИЙ ИМПЕРАТОР!', accent: 'gold' });
+      pushToast(state, '👑 Альпийский Император!', 'Корона славы, +18% скорость, +20 урон и +2 к стае!', 'gold', 5.8);
+    }
+  }
+
   processPendingActions(state);
   updatePlayer(state, input, dt);
   updateClansAI(state, dt);
   updateNpcChickens(state, dt);
+  stepAlpineEvents(state, dt);
   updateVictory(state);
   updateQuestAndBeacon(state);
   updateActivePrompt(state);
