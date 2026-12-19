@@ -19,16 +19,23 @@ const CLAN_DISPLAY: Record<ClanId, { label: string; color: string; desc: string 
   MATTERHORN_CREST: { label: 'Железный Гребень', color: '#e5484d', desc: 'Война и штурм' },
 };
 
+const VOL_STORAGE_KEY = 'chiken_lobby_vol';
+
 export class LobbyUI {
   private readonly el: HTMLDivElement;
   private readonly bgVideo: HTMLVideoElement;
-  private readonly soundBtn: HTMLButtonElement;
+  private readonly bgAudio: HTMLAudioElement;
+  private readonly audioBar: HTMLDivElement;
+  private readonly muteBtn: HTMLButtonElement;
+  private readonly volSlider: HTMLInputElement;
+  private readonly volPct: HTMLSpanElement;
   private readonly contentEl: HTMLDivElement;
   private readonly cb: LobbyCallbacks;
   public mode: 'MENU' | 'LOBBY' | 'GAME' = 'MENU';
   private localPlayerId = '';
   private currentLobby: LobbyState | null = null;
   private errorMsg = '';
+  private volume = 0.55;
   private userMuted = false;
   private unlockBound = false;
 
@@ -37,17 +44,37 @@ export class LobbyUI {
     this.el = document.createElement('div');
     this.el.className = 'lobby-backdrop';
 
-    // Persistent fullscreen looping preview video WITH sound behind Menu & Lobby cards
+    try {
+      const saved = localStorage.getItem(VOL_STORAGE_KEY);
+      if (saved !== null) {
+        const parsed = Number(saved);
+        if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 1) {
+          this.volume = parsed;
+        }
+      }
+    } catch {
+      // Ignore storage errors in restricted environments
+    }
+
+    // Persistent fullscreen looping preview video (PERMANENTLY MUTED — visuals only!)
     this.bgVideo = document.createElement('video');
     this.bgVideo.className = 'lobby-bg-video';
     this.bgVideo.src = '/lobby-bg.mp4';
     this.bgVideo.autoplay = true;
     this.bgVideo.loop = true;
-    this.bgVideo.muted = false;
-    this.bgVideo.volume = 0.75;
+    this.bgVideo.muted = true;
+    this.bgVideo.volume = 0;
     this.bgVideo.playsInline = true;
     this.bgVideo.preload = 'auto';
     this.el.appendChild(this.bgVideo);
+
+    // Persistent looping background lobby music track
+    this.bgAudio = document.createElement('audio');
+    this.bgAudio.src = '/lobby-music.m4a';
+    this.bgAudio.loop = true;
+    this.bgAudio.preload = 'auto';
+    this.bgAudio.volume = this.volume;
+    this.el.appendChild(this.bgAudio);
 
     const scrim = document.createElement('div');
     scrim.className = 'lobby-bg-scrim';
@@ -57,37 +84,70 @@ export class LobbyUI {
     this.contentEl.className = 'lobby-content';
     this.el.appendChild(this.contentEl);
 
-    this.soundBtn = document.createElement('button');
-    this.soundBtn.type = 'button';
-    this.soundBtn.className = 'lobby-sound-btn';
-    this.soundBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (this.bgVideo.muted) {
+    // Sleek bottom-right volume bar (mute toggle + slider + %)
+    this.audioBar = document.createElement('div');
+    this.audioBar.className = 'lobby-audio-bar';
+    this.audioBar.innerHTML = `
+      <button type="button" id="lobby-mute-btn" class="lobby-mute-icon" title="Звук музыки">🔊</button>
+      <input type="range" min="0" max="100" value="${Math.round(this.volume * 100)}" class="lobby-vol-slider" aria-label="Громкость музыки в лобби" />
+      <span class="lobby-vol-pct">${Math.round(this.volume * 100)}%</span>
+    `;
+    this.muteBtn = this.audioBar.querySelector('#lobby-mute-btn') as HTMLButtonElement;
+    this.volSlider = this.audioBar.querySelector('.lobby-vol-slider') as HTMLInputElement;
+    this.volPct = this.audioBar.querySelector('.lobby-vol-pct') as HTMLSpanElement;
+
+    this.audioBar.addEventListener('click', (e) => e.stopPropagation());
+    this.audioBar.addEventListener('pointerdown', (e) => e.stopPropagation());
+
+    this.muteBtn.addEventListener('click', () => {
+      if (this.userMuted || this.volume === 0) {
         this.userMuted = false;
-        this.bgVideo.muted = false;
-        this.bgVideo.volume = 0.75;
-        void this.bgVideo.play().catch(() => {});
+        if (this.volume === 0) this.volume = 0.55;
+        this.applyVolume();
+        void this.bgAudio.play().catch(() => {});
+        this.syncAudioUI(false);
       } else {
         this.userMuted = true;
-        this.bgVideo.muted = true;
+        this.applyVolume();
+        this.syncAudioUI(false);
       }
-      this.syncSoundBtn(false);
     });
-    this.el.appendChild(this.soundBtn);
+
+    this.volSlider.addEventListener('input', () => {
+      const val = Number(this.volSlider.value) / 100;
+      this.volume = Math.max(0, Math.min(1, val));
+      if (this.volume > 0) this.userMuted = false;
+      this.applyVolume();
+      try {
+        localStorage.setItem(VOL_STORAGE_KEY, String(this.volume));
+      } catch {
+        // Ignore storage errors
+      }
+      if (this.mode !== 'GAME' && !this.userMuted && this.volume > 0 && this.bgAudio.paused) {
+        void this.bgAudio.play().catch(() => {});
+      }
+      this.syncAudioUI(false);
+    });
+
+    this.el.appendChild(this.audioBar);
 
     parent.appendChild(this.el);
     this.renderMenu();
-    this.startBgVideo();
+    this.syncAudioUI(false);
+    this.startBgMedia();
   }
 
-  private syncSoundBtn(needsUnmute: boolean): void {
-    if (this.bgVideo.muted) {
-      this.soundBtn.textContent = needsUnmute ? '🔇 Включить звук' : '🔇 Без звука';
-      this.soundBtn.classList.toggle('needs-unmute', needsUnmute);
-    } else {
-      this.soundBtn.textContent = '🔊 Звук';
-      this.soundBtn.classList.remove('needs-unmute');
-    }
+  private applyVolume(): void {
+    this.bgAudio.muted = this.userMuted || this.volume === 0;
+    this.bgAudio.volume = this.volume;
+    this.volSlider.value = String(Math.round((this.userMuted ? 0 : this.volume) * 100));
+    this.volPct.textContent = `${Math.round((this.userMuted ? 0 : this.volume) * 100)}%`;
+  }
+
+  private syncAudioUI(needsUnmute: boolean): void {
+    const effectiveMuted = this.userMuted || this.volume === 0 || this.bgAudio.muted;
+    this.muteBtn.textContent = effectiveMuted ? '🔇' : this.volume < 0.45 ? '🔉' : '🔊';
+    this.audioBar.classList.toggle('needs-unmute', needsUnmute);
   }
 
   private armAudioUnlock(): void {
@@ -97,31 +157,35 @@ export class LobbyUI {
       this.unlockBound = false;
       window.removeEventListener('pointerdown', unlock);
       window.removeEventListener('keydown', unlock);
-      if (this.mode === 'GAME' || this.userMuted) return;
-      this.bgVideo.muted = false;
-      this.bgVideo.volume = 0.75;
-      void this.bgVideo.play().catch(() => {});
-      this.syncSoundBtn(false);
+      if (this.mode === 'GAME' || this.userMuted || this.volume === 0) return;
+      this.applyVolume();
+      void this.bgAudio.play().then(() => this.syncAudioUI(false)).catch(() => {});
     };
     window.addEventListener('pointerdown', unlock);
     window.addEventListener('keydown', unlock);
   }
 
-  private startBgVideo(): void {
-    this.bgVideo.muted = this.userMuted;
-    this.bgVideo.volume = 0.75;
-    const attempt = this.bgVideo.play();
+  private startBgMedia(): void {
+    // Video is permanently silent
+    this.bgVideo.muted = true;
+    this.bgVideo.volume = 0;
+    void this.bgVideo.play().catch(() => {});
+
+    // Audio music track plays looped with saved volume
+    this.applyVolume();
+    if (this.userMuted || this.volume === 0) {
+      this.syncAudioUI(false);
+      return;
+    }
+    const attempt = this.bgAudio.play();
     if (attempt && typeof attempt.then === 'function') {
       attempt
         .then(() => {
-          this.syncSoundBtn(false);
+          this.syncAudioUI(false);
         })
         .catch(() => {
           if (this.mode === 'GAME') return;
-          // Autoplay blocked unmuted audio — play muted & unlock cleanly on first user gesture
-          this.bgVideo.muted = true;
-          void this.bgVideo.play().catch(() => {});
-          this.syncSoundBtn(true);
+          this.syncAudioUI(true);
           this.armAudioUnlock();
         });
     }
@@ -136,8 +200,9 @@ export class LobbyUI {
     this.el.classList.toggle('hidden', mode === 'GAME');
     if (mode === 'GAME') {
       this.bgVideo.pause();
+      this.bgAudio.pause();
     } else {
-      this.startBgVideo();
+      this.startBgMedia();
     }
     if (mode === 'MENU') this.renderMenu();
     else if (mode === 'LOBBY' && this.currentLobby) this.renderLobby(this.currentLobby);

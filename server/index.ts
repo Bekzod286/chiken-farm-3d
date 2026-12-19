@@ -50,6 +50,9 @@ const MIME_TYPES: Record<string, string> = {
   '.webp': 'image/webp',
   '.mp4': 'video/mp4',
   '.webm': 'video/webm',
+  '.m4a': 'audio/mp4',
+  '.mp3': 'audio/mpeg',
+  '.ogg': 'audio/ogg',
   '.ico': 'image/x-icon',
   '.wasm': 'application/wasm',
 };
@@ -312,7 +315,7 @@ const httpServer = http.createServer((req, res) => {
   const isImmutableAsset = pathname.startsWith('/assets/');
   const cacheControl = isImmutableAsset
     ? 'public, max-age=31536000, immutable'
-    : ext === '.mp4' || ext === '.webm'
+    : ext === '.mp4' || ext === '.webm' || ext === '.m4a' || ext === '.mp3' || ext === '.ogg'
       ? 'public, max-age=86400'
       : 'no-cache';
 
