@@ -47,6 +47,9 @@ const MIME_TYPES: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
   '.ico': 'image/x-icon',
   '.wasm': 'application/wasm',
 };
@@ -282,16 +285,76 @@ const httpServer = http.createServer((req, res) => {
 
   const ext = path.extname(filePath).toLowerCase();
   const mime = MIME_TYPES[ext] ?? 'application/octet-stream';
+  const stat = fs.statSync(filePath);
+  const total = stat.size;
   const isImmutableAsset = pathname.startsWith('/assets/');
+  const cacheControl = isImmutableAsset
+    ? 'public, max-age=31536000, immutable'
+    : ext === '.mp4' || ext === '.webm'
+      ? 'public, max-age=86400'
+      : 'no-cache';
+
+  const rangeHeader = req.headers.range;
+  if (rangeHeader && rangeHeader.startsWith('bytes=')) {
+    const parts = rangeHeader.slice('bytes='.length).split('-');
+    let start: number;
+    let end: number;
+    if (parts[0] === '') {
+      const suffix = parseInt(parts[1], 10);
+      start = Math.max(0, total - suffix);
+      end = total - 1;
+    } else {
+      start = parseInt(parts[0], 10);
+      end = parts[1] ? parseInt(parts[1], 10) : total - 1;
+    }
+
+    if (Number.isNaN(start) || Number.isNaN(end) || start < 0 || end >= total || start > end) {
+      res.writeHead(416, {
+        'Content-Range': `bytes */${total}`,
+        'Accept-Ranges': 'bytes',
+      });
+      res.end();
+      return;
+    }
+
+    res.writeHead(206, {
+      'Content-Type': mime,
+      'Content-Range': `bytes ${start}-${end}/${total}`,
+      'Accept-Ranges': 'bytes',
+      'Content-Length': String(end - start + 1),
+      'Cache-Control': cacheControl,
+    });
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
+    const stream = fs.createReadStream(filePath, { start, end });
+    stream.on('error', () => {
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    });
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
+    return;
+  }
+
   res.writeHead(200, {
     'Content-Type': mime,
-    'Cache-Control': isImmutableAsset ? 'public, max-age=31536000, immutable' : 'no-cache',
+    'Accept-Ranges': 'bytes',
+    'Content-Length': String(total),
+    'Cache-Control': cacheControl,
   });
   if (req.method === 'HEAD') {
     res.end();
     return;
   }
-  fs.createReadStream(filePath).pipe(res);
+  const stream = fs.createReadStream(filePath);
+  stream.on('error', () => {
+    if (!res.headersSent) res.writeHead(500);
+    res.end();
+  });
+  res.on('close', () => stream.destroy());
+  stream.pipe(res);
 });
 
 // ---------- WebSocket Server mounted on /ws on the EXACT same HTTP port ----------

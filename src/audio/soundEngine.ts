@@ -8,6 +8,19 @@ export class SoundEngine {
   private masterGain: GainNode | null = null;
   private windGain: GainNode | null = null;
   public muted = false;
+  private externalDuck = false;
+
+  private updateMasterGain(): void {
+    if (this.masterGain && this.ctx) {
+      const target = this.muted || this.externalDuck ? 0 : 0.35;
+      this.masterGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.04);
+    }
+  }
+
+  public setExternalDuck(ducked: boolean): void {
+    this.externalDuck = ducked;
+    this.updateMasterGain();
+  }
 
   public unlock(): void {
     try {
@@ -16,7 +29,7 @@ export class SoundEngine {
         if (!AudioCtx) return;
         this.ctx = new AudioCtx();
         this.masterGain = this.ctx.createGain();
-        this.masterGain.gain.value = this.muted ? 0 : 0.35;
+        this.masterGain.gain.value = this.muted || this.externalDuck ? 0 : 0.35;
         this.masterGain.connect(this.ctx.destination);
         this.startAlpineBreeze();
       }
@@ -30,9 +43,7 @@ export class SoundEngine {
 
   public toggleMute(): boolean {
     this.muted = !this.muted;
-    if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 0.35, this.ctx.currentTime, 0.05);
-    }
+    this.updateMasterGain();
     return this.muted;
   }
 
@@ -71,7 +82,7 @@ export class SoundEngine {
     gainVal = 0.25,
     delay = 0,
   ): void {
-    if (!this.ctx || !this.masterGain || this.muted || this.ctx.state !== 'running') return;
+    if (!this.ctx || !this.masterGain || this.muted || this.externalDuck || this.ctx.state !== 'running') return;
     try {
       const now = this.ctx.currentTime + delay;
       const osc = this.ctx.createOscillator();

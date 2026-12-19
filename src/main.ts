@@ -17,6 +17,7 @@ import { CameraController } from './render/cameraController';
 import { SoundEngine } from './audio/soundEngine';
 import { GameHUD } from './ui/hud';
 import { LobbyUI } from './ui/lobby';
+import { IntroVideoOverlay } from './ui/introVideo';
 import { NetworkClient } from './net/client';
 
 const viewport = document.getElementById('viewport')!;
@@ -95,6 +96,7 @@ let mpEdges = {
 };
 
 let lobby!: LobbyUI;
+const introVideo = new IntroVideoOverlay(document.body);
 const hud = new GameHUD(hudRoot, {
   onSkipHatch: () => { audio.unlock(); skipHatchQueued = true; },
   onHatchTap: () => { audio.unlock(); jumpQueued = true; },
@@ -152,6 +154,10 @@ const net = new NetworkClient({
     camCtrl.actionYaw = me.yaw;
     camCtrl.mode = 'ACTION';
     lobby.setMode('GAME');
+    audio.setExternalDuck(true);
+    introVideo.play(() => {
+      audio.setExternalDuck(false);
+    });
   },
   onSnapshot: (snap) => {
     net.applySnapshot(state, snap);
@@ -191,6 +197,7 @@ lobby = new LobbyUI(hudRoot, {
   },
   onCreateRoom: async (name) => {
     audio.unlock();
+    introVideo.prime();
     try {
       await net.connect();
       net.createRoom(name);
@@ -200,6 +207,7 @@ lobby = new LobbyUI(hudRoot, {
   },
   onJoinRoom: async (code, name) => {
     audio.unlock();
+    introVideo.prime();
     try {
       await net.connect();
       net.joinRoom(code, name);
@@ -207,9 +215,17 @@ lobby = new LobbyUI(hudRoot, {
       /* error shown in lobby UI */
     }
   },
-  onUpdatePlayer: (opts) => net.updatePlayer(opts),
-  onStartMatch: () => net.startMatch(),
+  onUpdatePlayer: (opts) => {
+    introVideo.prime();
+    net.updatePlayer(opts);
+  },
+  onStartMatch: () => {
+    introVideo.prime();
+    net.startMatch();
+  },
   onBackToMenu: () => {
+    introVideo.stop();
+    audio.setExternalDuck(false);
     net.disconnect();
     lobby.setMode('MENU');
   },
@@ -221,6 +237,11 @@ function isTyping(): boolean {
 }
 
 window.addEventListener('keydown', (e) => {
+  if (introVideo.active) {
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
   if (isTyping()) return;
   if (lobby.mode !== 'GAME') return;
 
@@ -271,7 +292,7 @@ window.addEventListener('keyup', (e) => {
 
 const canvas = renderer.domElement;
 canvas.addEventListener('pointerdown', (e) => {
-  if (lobby.mode !== 'GAME') return;
+  if (introVideo.active || lobby.mode !== 'GAME') return;
   audio.unlock();
   isDragging = true;
   dragMoved = false;
@@ -280,7 +301,7 @@ canvas.addEventListener('pointerdown', (e) => {
 });
 
 window.addEventListener('pointermove', (e) => {
-  if (!isDragging) return;
+  if (introVideo.active || !isDragging) return;
   const dx = e.clientX - lastMouseX;
   const dy = e.clientY - lastMouseY;
   if (Math.hypot(dx, dy) > 3) dragMoved = true;
@@ -292,6 +313,10 @@ window.addEventListener('pointermove', (e) => {
 });
 
 window.addEventListener('pointerup', (e) => {
+  if (introVideo.active) {
+    isDragging = false;
+    return;
+  }
   if (
     isDragging &&
     !dragMoved &&
@@ -309,7 +334,7 @@ window.addEventListener('pointerup', (e) => {
 canvas.addEventListener(
   'wheel',
   (e) => {
-    if (lobby.mode !== 'GAME' || state.phase !== 'PLAYING' || hud.anyModalOpen()) return;
+    if (introVideo.active || lobby.mode !== 'GAME' || state.phase !== 'PLAYING' || hud.anyModalOpen()) return;
     e.preventDefault();
     camCtrl.handleWheel(e.deltaY, getLocalChicken());
   },
@@ -385,7 +410,7 @@ function frame(now: number): void {
     return;
   }
 
-  const modalOpen = hud.anyModalOpen() || isTyping();
+  const modalOpen = hud.anyModalOpen() || isTyping() || introVideo.active;
   const moveForward =
     (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) -
     (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
