@@ -22,25 +22,29 @@ const CLAN_DISPLAY: Record<ClanId, { label: string; color: string; desc: string 
 export class LobbyUI {
   private readonly el: HTMLDivElement;
   private readonly bgVideo: HTMLVideoElement;
+  private readonly soundBtn: HTMLButtonElement;
   private readonly contentEl: HTMLDivElement;
   private readonly cb: LobbyCallbacks;
   public mode: 'MENU' | 'LOBBY' | 'GAME' = 'MENU';
   private localPlayerId = '';
   private currentLobby: LobbyState | null = null;
   private errorMsg = '';
+  private userMuted = false;
+  private unlockBound = false;
 
   constructor(parent: HTMLElement, callbacks: LobbyCallbacks) {
     this.cb = callbacks;
     this.el = document.createElement('div');
     this.el.className = 'lobby-backdrop';
 
-    // Persistent fullscreen looping preview video behind Menu & Lobby cards
+    // Persistent fullscreen looping preview video WITH sound behind Menu & Lobby cards
     this.bgVideo = document.createElement('video');
     this.bgVideo.className = 'lobby-bg-video';
     this.bgVideo.src = '/lobby-bg.mp4';
     this.bgVideo.autoplay = true;
     this.bgVideo.loop = true;
-    this.bgVideo.muted = true;
+    this.bgVideo.muted = false;
+    this.bgVideo.volume = 0.75;
     this.bgVideo.playsInline = true;
     this.bgVideo.preload = 'auto';
     this.el.appendChild(this.bgVideo);
@@ -53,9 +57,74 @@ export class LobbyUI {
     this.contentEl.className = 'lobby-content';
     this.el.appendChild(this.contentEl);
 
+    this.soundBtn = document.createElement('button');
+    this.soundBtn.type = 'button';
+    this.soundBtn.className = 'lobby-sound-btn';
+    this.soundBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (this.bgVideo.muted) {
+        this.userMuted = false;
+        this.bgVideo.muted = false;
+        this.bgVideo.volume = 0.75;
+        void this.bgVideo.play().catch(() => {});
+      } else {
+        this.userMuted = true;
+        this.bgVideo.muted = true;
+      }
+      this.syncSoundBtn(false);
+    });
+    this.el.appendChild(this.soundBtn);
+
     parent.appendChild(this.el);
     this.renderMenu();
-    void this.bgVideo.play().catch(() => {});
+    this.startBgVideo();
+  }
+
+  private syncSoundBtn(needsUnmute: boolean): void {
+    if (this.bgVideo.muted) {
+      this.soundBtn.textContent = needsUnmute ? '🔇 Включить звук' : '🔇 Без звука';
+      this.soundBtn.classList.toggle('needs-unmute', needsUnmute);
+    } else {
+      this.soundBtn.textContent = '🔊 Звук';
+      this.soundBtn.classList.remove('needs-unmute');
+    }
+  }
+
+  private armAudioUnlock(): void {
+    if (this.unlockBound) return;
+    this.unlockBound = true;
+    const unlock = () => {
+      this.unlockBound = false;
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+      if (this.mode === 'GAME' || this.userMuted) return;
+      this.bgVideo.muted = false;
+      this.bgVideo.volume = 0.75;
+      void this.bgVideo.play().catch(() => {});
+      this.syncSoundBtn(false);
+    };
+    window.addEventListener('pointerdown', unlock);
+    window.addEventListener('keydown', unlock);
+  }
+
+  private startBgVideo(): void {
+    this.bgVideo.muted = this.userMuted;
+    this.bgVideo.volume = 0.75;
+    const attempt = this.bgVideo.play();
+    if (attempt && typeof attempt.then === 'function') {
+      attempt
+        .then(() => {
+          this.syncSoundBtn(false);
+        })
+        .catch(() => {
+          if (this.mode === 'GAME') return;
+          // Autoplay blocked unmuted audio — play muted & unlock cleanly on first user gesture
+          this.bgVideo.muted = true;
+          void this.bgVideo.play().catch(() => {});
+          this.syncSoundBtn(true);
+          this.armAudioUnlock();
+        });
+    }
   }
 
   public setPlayerId(id: string): void {
@@ -68,7 +137,7 @@ export class LobbyUI {
     if (mode === 'GAME') {
       this.bgVideo.pause();
     } else {
-      void this.bgVideo.play().catch(() => {});
+      this.startBgVideo();
     }
     if (mode === 'MENU') this.renderMenu();
     else if (mode === 'LOBBY' && this.currentLobby) this.renderLobby(this.currentLobby);

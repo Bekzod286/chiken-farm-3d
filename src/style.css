@@ -837,7 +837,7 @@ body {
 .lobby-bg-scrim {
   position: absolute;
   inset: 0;
-  background: radial-gradient(circle at center, rgba(6, 12, 20, 0.28) 0%, rgba(4, 8, 14, 0.62) 100%);
+  background: radial-gradient(circle at center, rgba(6, 12, 20, 0.12) 0%, rgba(4, 8, 14, 0.38) 100%);
   pointer-events: none;
   z-index: 1;
 }
@@ -852,11 +852,37 @@ body {
   padding: 16px;
 }
 
+.lobby-sound-btn {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 3;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 224, 140, 0.42);
+  background: rgba(12, 20, 32, 0.52);
+  backdrop-filter: blur(8px);
+  color: #fff6dc;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  pointer-events: auto;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+
+.lobby-sound-btn.needs-unmute {
+  background: linear-gradient(180deg, #ffe27a, #e59b1d);
+  color: #211503;
+  border-color: #ffe27a;
+}
+
 .menu-card {
   width: min(440px, 92vw);
   padding: 26px 28px;
-  background: rgba(16, 25, 36, 0.82);
-  border-color: rgba(255, 224, 140, 0.36);
+  background: rgba(12, 20, 32, 0.48);
+  backdrop-filter: blur(6px);
+  border-color: rgba(255, 224, 140, 0.42);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
 }
 
 .lobby-card-wide {
@@ -955,14 +981,14 @@ body {
 }
 
 .lobby-slot {
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(12, 20, 32, 0.42);
+  border: 1px solid rgba(255, 255, 255, 0.2);
   border-radius: 10px;
   padding: 10px 12px;
 }
 
 .lobby-slot.mine {
-  background: rgba(52, 211, 153, 0.14);
+  background: rgba(52, 211, 153, 0.18);
 }
 
 .lobby-footer {
